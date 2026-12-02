@@ -119,6 +119,8 @@ export interface ImportedDocument {
   sizeBytes: number;
   importedAt: string;
   tableDate: string;
+  tableType?: string;
+  validUntil?: string;
   source: string;
   rawText: string;
   note: string;
@@ -143,6 +145,40 @@ export interface ImportedDocument {
   pagesTotal?: number;
 }
 
+export type MaterialCategory = "books" | "masterplans" | "tabelas" | "outros";
+
+export interface PrivateMaterialItem {
+  id: string;
+  name: string;
+  category: MaterialCategory;
+  projectKey: string;
+  storagePath: string;
+  sizeBytes: number;
+  mimeType: string;
+  uploadedAt: string;
+}
+
+export interface PrivateDriveLinks {
+  booksUrl?: string;
+  tabelasUrl?: string;
+  masterplansUrl?: string;
+}
+
+export interface BrokerStandItem {
+  id: string;
+  name: string;
+  region: string;
+  address: string;
+  notes?: string;
+}
+
+export interface BrokerFaqItem {
+  id: string;
+  category: string;
+  question: string;
+  answer: string;
+}
+
 export interface BrokerProfile {
   name: string;
   phone?: string;
@@ -155,4 +191,8 @@ export interface WorkspaceData {
   simulations: SimulationRecord[];
   documents: ImportedDocument[];
   brokerProfile?: BrokerProfile;
+  materials?: PrivateMaterialItem[];
+  driveLinks?: PrivateDriveLinks;
+  stands?: BrokerStandItem[];
+  faq?: BrokerFaqItem[];
 }

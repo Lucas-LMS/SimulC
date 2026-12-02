@@ -3,12 +3,14 @@ import {
   AlertCircle,
   ArrowDownToLine,
   ArrowLeftRight,
+  BookOpenCheck,
   Calculator,
   Check,
   ChevronRight,
   CircleHelp,
   Cloud,
   FileSpreadsheet,
+  FolderLock,
   Home as HomeIcon,
   Info,
   Landmark,
@@ -24,7 +26,7 @@ import {
   WalletCards,
   X,
 } from "lucide-react";
-import type { BrokerProfile, ClientProfile, SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
+import type { BrokerProfile, ClientProfile, PrivateMaterialItem, SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
 import {
   consumeLoadRecoveryWarning,
   downloadBackup,
@@ -35,7 +37,7 @@ import {
 } from "../lib/storage";
 import { duplicateSimulationRecord, makeNewSimulation } from "../lib/simulations";
 import Dashboard from "../components/Dashboard";
-import { listAutomaticBackups, saveAutomaticBackup, type AutomaticBackup } from "../lib/fileStore";
+import { getLocalMaterialBlob, listAutomaticBackups, saveAutomaticBackup, type AutomaticBackup } from "../lib/fileStore";
 import type { User } from "firebase/auth";
 
 const SimulatorPage = lazy(() => import("../components/SimulatorPage"));
@@ -44,6 +46,8 @@ const CatalogPage = lazy(() => import("../components/CatalogPage"));
 const ImportPage = lazy(() => import("../components/ImportPage"));
 const ComparePage = lazy(() => import("../components/ComparePage"));
 const RecommendationsPage = lazy(() => import("../components/RecommendationsPage"));
+const MaterialsPage = lazy(() => import("../components/MaterialsPage"));
+const SupportHubPage = lazy(() => import("../components/SupportHubPage"));
 
 export type PageKey =
   | "inicio"
@@ -51,6 +55,8 @@ export type PageKey =
   | "clientes"
   | "catalogo"
   | "importar"
+  | "biblioteca"
+  | "apoio"
   | "comparar"
   | "recomendacoes"
   | "configuracoes";
@@ -66,6 +72,8 @@ const VALID_PAGES = new Set<PageKey>([
   "clientes",
   "catalogo",
   "importar",
+  "biblioteca",
+  "apoio",
   "comparar",
   "recomendacoes",
   "configuracoes",
@@ -81,6 +89,8 @@ const NAVIGATION = [
   { id: "clientes" as const, title: "Clientes", icon: Users },
   { id: "catalogo" as const, title: "Empreendimentos", icon: Landmark },
   { id: "importar" as const, title: "Importar tabela", icon: FileSpreadsheet },
+  { id: "biblioteca" as const, title: "Biblioteca privada", icon: FolderLock },
+  { id: "apoio" as const, title: "Apoio interno", icon: BookOpenCheck },
   { id: "recomendacoes" as const, title: "Recomendações", icon: WalletCards },
   { id: "comparar" as const, title: "Comparar simulações", icon: ArrowLeftRight },
 ];
@@ -522,14 +532,22 @@ export default function Home() {
     if (window.location.hash !== targetHash) {
       window.history.pushState(null, "", targetHash);
     }
-    if (next === "configuracoes") setCloudWatchEnabled(true);
+    if (next === "configuracoes" || next === "biblioteca") setCloudWatchEnabled(true);
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => setPageState(readPageFromHash());
+    const onHashChange = () => {
+      setPageState(readPageFromHash());
+      setMobileNav(false);
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    setMobileNav(false);
+  }, [page]);
 
   useEffect(() => {
     if (!mobileNav) return;
@@ -766,9 +784,69 @@ export default function Home() {
     () => ({
       clientes: workspace.clients.length,
       catalogo: workspace.portfolio.filter((u) => u.active !== false).length,
+      biblioteca: workspace.materials?.length ?? 0,
       comparar: workspace.simulations.filter((s) => s.origin !== "lead_recommendation").length,
     }),
-    [workspace.clients.length, workspace.portfolio, workspace.simulations],
+    [workspace.clients.length, workspace.portfolio, workspace.materials, workspace.simulations],
+  );
+
+  const openPrivateMaterial = useCallback(
+    (item: PrivateMaterialItem) => {
+      if (item.storagePath.startsWith("local:")) {
+        const localId = item.storagePath.slice("local:".length);
+        void getLocalMaterialBlob(localId)
+          .then((blob) => {
+            if (blob) {
+              const url = URL.createObjectURL(blob);
+              window.open(url, "_blank", "noopener,noreferrer");
+              window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+              return;
+            }
+            const driveLinks = workspaceRef.current.driveLinks;
+            const driveUrl =
+              item.category === "books"
+                ? driveLinks?.booksUrl
+                : item.category === "masterplans"
+                  ? driveLinks?.masterplansUrl
+                  : item.category === "tabelas"
+                    ? driveLinks?.tabelasUrl
+                    : driveLinks?.tabelasUrl ?? driveLinks?.booksUrl;
+            if (driveUrl) {
+              window.open(driveUrl, "_blank", "noopener,noreferrer");
+              notify({ kind: "info", text: "Abrindo sua pasta privada do Google Drive neste dispositivo." });
+              return;
+            }
+            notify({
+              kind: "info",
+              text: "Material vinculado em outro dispositivo. Abra pela Biblioteca privada ou salve seus atalhos do Google Drive.",
+            });
+          })
+          .catch((error) => {
+            notify({
+              kind: "error",
+              text: error instanceof Error ? error.message : "Não foi possível abrir o arquivo local.",
+            });
+          });
+        return;
+      }
+
+      if (!cloudUser) {
+        notify({ kind: "error", text: "Conecte sua conta Google em Biblioteca privada para abrir este PDF." });
+        return;
+      }
+      void import("../lib/firebase")
+        .then((firebase) => firebase.getPrivateMaterialUrl(item.storagePath))
+        .then((url) => {
+          window.open(url, "_blank", "noopener,noreferrer");
+        })
+        .catch((error) => {
+          notify({
+            kind: "error",
+            text: error instanceof Error ? error.message : "Não foi possível abrir o material privado.",
+          });
+        });
+    },
+    [cloudUser, notify],
   );
 
   const connectGoogle = () => {
@@ -901,6 +979,7 @@ export default function Home() {
                   updateClient(client);
                   setActiveClientId(client.id);
                 }}
+                onOpenMaterial={openPrivateMaterial}
                 onNotify={notify}
               />
             )}
@@ -918,18 +997,40 @@ export default function Home() {
                 workspace={workspace}
                 setWorkspace={setWorkspace}
                 onSimulate={(propertyId) => startSimulation(activeClientId, propertyId)}
+                onOpenMaterial={openPrivateMaterial}
                 onNotify={notify}
               />
             )}
             {page === "importar" && <ImportPage workspace={workspace} setWorkspace={setWorkspace} />}
+            {page === "biblioteca" && (
+              <MaterialsPage
+                workspace={workspace}
+                setWorkspace={setWorkspace}
+                cloudUser={cloudUser}
+                onLogin={connectGoogle}
+                onNotify={notify}
+              />
+            )}
+            {page === "apoio" && (
+              <SupportHubPage
+                workspace={workspace}
+                setWorkspace={setWorkspace}
+                onNotify={notify}
+              />
+            )}
             {page === "recomendacoes" && (
-              <RecommendationsPage workspace={workspace} onLoadSimulation={loadSimulation} />
+              <RecommendationsPage
+                workspace={workspace}
+                onLoadSimulation={loadSimulation}
+                onNavigate={setPage}
+              />
             )}
             {page === "comparar" && (
               <ComparePage
                 workspace={workspace}
                 onLoadSimulation={loadSimulation}
                 onNotify={notify}
+                onNavigate={setPage}
               />
             )}
             {page === "configuracoes" && (

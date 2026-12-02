@@ -1,3 +1,12 @@
+export interface UnitAppraisalCents {
+  mcmv?: number;
+  mcmv3?: number;
+  mcmv4?: number;
+  sbpe?: number;
+}
+
+export type DeliveryConfirmationStatus = "confirmed" | "preliminary" | "delivered";
+
 export interface PortfolioUnit {
   id: string;
   project: string;
@@ -18,6 +27,16 @@ export interface PortfolioUnit {
   deliveryText: string;
   source: string;
   sourceDate: string;
+  /** Tipo/modalidade da tabela (ex.: Repasse Imediato, Campanha Virada). */
+  tableType?: string;
+  /** Data limite de validade da tabela (ISO YYYY-MM-DD). */
+  validUntil?: string;
+  /** Data da última conferência humana no espelho oficial (ISO YYYY-MM-DD). */
+  lastVerifiedAt?: string;
+  /** Valores de avaliação bancária informados em tabela oficial (em centavos). */
+  appraisalCents?: UnitAppraisalCents;
+  /** Situação da data de entrega (confirmada, premissa preliminar ou entregue). */
+  deliveryStatus?: DeliveryConfirmationStatus;
   internalNote?: string;
   active?: boolean;
   versionGroupId?: string;

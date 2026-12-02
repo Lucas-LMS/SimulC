@@ -1,18 +1,21 @@
 import { useMemo, useState } from "react";
 import { ArrowRight, Building2, CalendarDays, ChevronDown, MapPin, Search, Sparkles, WalletCards } from "lucide-react";
 import type { SimulationRecord, WorkspaceData } from "../lib/models";
+import type { PageKey } from "../pages/Home";
 import { formatBRL, formatNumber } from "../lib/money";
 import { recommendUnitsForLead } from "../lib/leads";
 import { clientPriceProfileToSimulation, projectClientPriceProfile } from "../lib/clientPriceProfile";
+import { evaluateUnitGovernance } from "../lib/catalogGovernance";
 import { makeNewSimulation } from "../lib/simulations";
 
 interface Props {
   workspace: WorkspaceData;
   onLoadSimulation: (simulation: SimulationRecord) => void;
+  onNavigate?: (page: PageKey) => void;
 }
 const unitPrice = (unit: WorkspaceData["portfolio"][number]) => unit.priceCents ?? unit.priceLowCents ?? null;
 
-export default function RecommendationsPage({ workspace, onLoadSimulation }: Props) {
+export default function RecommendationsPage({ workspace, onLoadSimulation, onNavigate }: Props) {
   const [expandedClients, setExpandedClients] = useState<Record<string, boolean>>({});
   const [collapsedClients, setCollapsedClients] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
@@ -76,7 +79,8 @@ export default function RecommendationsPage({ workspace, onLoadSimulation }: Pro
             }
             const preferenceScore = preference?.score ?? (hasPreferences ? 20 : 50);
             const score = Math.round(hasPreferences ? preferenceScore * 0.58 + financeScore * 0.42 : financeScore);
-            return { unit, price, score, financeScore, financeLabel, preference, projection, estimatedAct };
+            const governance = evaluateUnitGovernance(unit);
+            return { unit, price, score, preferenceScore, financeScore, financeLabel, preference, projection, estimatedAct, governance };
           })
           .sort((a, b) => b.score - a.score || b.financeScore - a.financeScore || (a.price ?? Infinity) - (b.price ?? Infinity));
         return { client, options, hasPreferences, hasFinance };
@@ -169,6 +173,17 @@ export default function RecommendationsPage({ workspace, onLoadSimulation }: Pro
               ? "Tente limpar a busca ou usar outro termo."
               : "As opções do catálogo serão ordenadas assim que houver informações para comparar."}
           </p>
+          {groups.length ? (
+            <button type="button" className="button button-quiet button-small" onClick={() => setQuery("")}>
+              Limpar busca
+            </button>
+          ) : (
+            onNavigate && (
+              <button type="button" className="button button-primary button-small" onClick={() => onNavigate("clientes")}>
+                Ir para Clientes <ArrowRight size={14} />
+              </button>
+            )
+          )}
         </section>
       ) : (
         <div className="recommendation-groups">
@@ -206,7 +221,7 @@ export default function RecommendationsPage({ workspace, onLoadSimulation }: Pro
                   <>
                     <div className="recommendation-options">
                       {(expandedClients[client.id] ? options : options.slice(0, 12)).map((item, index) => {
-                        const { unit, price, score, preference, projection, financeLabel } = item;
+                        const { unit, price, score, preferenceScore, financeScore, preference, projection, financeLabel, governance } = item;
                         const delivery =
                           unit.deliveryMonth && unit.deliveryYear
                             ? `${String(unit.deliveryMonth).padStart(2, "0")}/${unit.deliveryYear}`
@@ -217,19 +232,36 @@ export default function RecommendationsPage({ workspace, onLoadSimulation }: Pro
                           <article className="recommendation-option" key={unit.id}>
                             <div className="recommendation-option-top">
                               <span className="recommendation-rank">{String(index + 1).padStart(2, "0")}</span>
-                              <span className="recommendation-score">{formatNumber(score, 0)}% compatibilidade</span>
+                              <span className="recommendation-score">Índice geral {formatNumber(score, 0)}%</span>
                               <span
-                                className={`recommendation-fit ${item.financeScore >= 70 ? "good" : item.financeScore < 40 ? "review" : "neutral"}`}
+                                className={`recommendation-fit ${financeScore >= 70 ? "good" : financeScore < 40 ? "review" : "neutral"}`}
                               >
-                                {item.financeScore >= 70
-                                  ? "Financeiro favorável"
-                                  : item.financeScore < 40
+                                {financeScore >= 70
+                                  ? "Estimativa compatível"
+                                  : financeScore < 40
                                     ? "Revisar capacidade"
-                                    : "Financeiro a confirmar"}
+                                    : "Estimativa a confirmar"}
                               </span>
                             </div>
-                            <div className="recommendation-score-track" aria-label={`${score}% de compatibilidade`}>
-                              <span style={{ width: `${score}%` }} />
+                            <div className="recommendation-subscores">
+                              <div className="recommendation-subscore">
+                                <div className="recommendation-subscore-head">
+                                  <span>Aderência de preferências</span>
+                                  <strong>{hasPreferences ? `${formatNumber(preferenceScore, 0)}%` : "Sem filtros"}</strong>
+                                </div>
+                                <div className="recommendation-score-track" aria-label={`Preferências ${preferenceScore}%`}>
+                                  <span style={{ width: `${hasPreferences ? preferenceScore : 50}%` }} />
+                                </div>
+                              </div>
+                              <div className="recommendation-subscore">
+                                <div className="recommendation-subscore-head">
+                                  <span>Estimativa financeira (não é aprovação)</span>
+                                  <strong>{formatNumber(financeScore, 0)}%</strong>
+                                </div>
+                                <div className="recommendation-score-track finance-track" aria-label={`Estimativa financeira ${financeScore}%`}>
+                                  <span style={{ width: `${financeScore}%` }} />
+                                </div>
+                              </div>
                             </div>
                             <div className="recommendation-property-heading">
                               <span className="recommendation-property-icon">
@@ -254,6 +286,13 @@ export default function RecommendationsPage({ workspace, onLoadSimulation }: Pro
                                 <CalendarDays size={14} />
                                 Entrega {delivery}
                               </span>
+                              {governance.needsAttention && (
+                                <span className={`governance-pill tone-${governance.validity === "expired" ? "danger" : "warning"}`}>
+                                  {governance.validity === "expired" || governance.validity === "expiring"
+                                    ? governance.validityLabel
+                                    : "Entrega a confirmar"}
+                                </span>
+                              )}
                             </div>
                             <div className="recommendation-price">
                               <div>
@@ -268,18 +307,33 @@ export default function RecommendationsPage({ workspace, onLoadSimulation }: Pro
                             </div>
                             <div className="recommendation-finance">
                               <strong>{financeLabel}</strong>
-                              {projection.canProjectAmounts && <small>{projection.message}</small>}
+                              <small>
+                                {projection.canProjectAmounts
+                                  ? projection.message
+                                  : "Estimativa baseada nos dados informados no perfil — não representa aprovação bancária."}
+                              </small>
                             </div>
                             <div className="recommendation-reasons">
-                              <strong>{hasPreferences ? "Preferências" : "Critério de ordenação"}</strong>
-                              <p>
-                                {preference?.reasons.join(" ") ||
-                                  (hasPreferences
+                              <strong>Por que está nesta posição</strong>
+                              {preference?.reasons.length ? (
+                                <ul className="recommendation-criteria-list positive">
+                                  {preference.reasons.map((reason, rIdx) => (
+                                    <li key={rIdx}>+ {reason}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p>
+                                  {hasPreferences
                                     ? "Correspondência parcial; confira região, tipologia e entrega."
-                                    : "Ordenada pelos dados financeiros disponíveis no perfil.")}
-                              </p>
+                                    : "Ordenada pela estimativa financeira a partir dos dados do perfil."}
+                                </p>
+                              )}
                               {preference?.mismatches.length ? (
-                                <p className="recommendation-mismatch">A conferir: {preference.mismatches.join(" ")}</p>
+                                <ul className="recommendation-criteria-list negative">
+                                  {preference.mismatches.map((mismatch, mIdx) => (
+                                    <li key={mIdx}>− {mismatch}</li>
+                                  ))}
+                                </ul>
                               ) : null}
                             </div>
                             <div className="recommendation-option-footer">

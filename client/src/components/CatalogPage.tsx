@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Check, Edit3, Eye, EyeOff, MapPin, Plus, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
+import { ArrowRight, Check, Edit3, Eye, EyeOff, FileText, LayoutGrid, List, MapPin, Plus, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
-import type { WorkspaceData } from "../lib/models";
-import type { PortfolioUnit } from "../data/portfolio";
+import type { PrivateMaterialItem, WorkspaceData } from "../lib/models";
+import type { DeliveryConfirmationStatus, PortfolioUnit, UnitAppraisalCents } from "../data/portfolio";
 import type { AppToast } from "../pages/Home";
 import { formatBRL, formatNumber } from "../lib/money";
 import { minimumActForPrice } from "../lib/calculator";
 import { compareTableDates } from "../lib/catalogVersion";
+import {
+  evaluateUnitGovernance,
+  formatAppraisalSummary,
+  formatShortIsoDate,
+  summarizeCatalogGovernance,
+} from "../lib/catalogGovernance";
+import { materialsForProject, MATERIAL_CATEGORY_META } from "../lib/materials";
 import { createId } from "../lib/storage";
 import {
   CATALOG_REGIONS,
@@ -59,20 +66,25 @@ const deliveryLabel = (unit: PortfolioUnit) => {
 };
 
 type SortKey = "project" | "price-asc" | "price-desc" | "delivery";
+type ValidityFilter = "all" | "valid" | "attention" | "expired" | "unverified";
+type CatalogViewMode = "cards" | "list";
 
 interface Props {
   workspace: WorkspaceData;
   setWorkspace: Dispatch<SetStateAction<WorkspaceData>>;
   onSimulate: (propertyId: string) => void;
+  onOpenMaterial?: (item: PrivateMaterialItem) => void;
   onNotify?: (toast: AppToast) => void;
 }
 
-export default function CatalogPage({ workspace, setWorkspace, onSimulate, onNotify }: Props) {
+export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpenMaterial, onNotify }: Props) {
   const [search, setSearch] = useState("");
   const [region, setRegion] = useState<CatalogRegion | "">("");
   const [projectFilter, setProjectFilter] = useState("");
   const [yearFilter, setYearFilter] = useState<number | typeof NO_DELIVERY_YEAR | "">("");
   const [typologyFilter, setTypologyFilter] = useState<TypologyClass | "">("");
+  const [validityFilter, setValidityFilter] = useState<ValidityFilter>("all");
+  const [viewMode, setViewMode] = useState<CatalogViewMode>("cards");
   const [sortBy, setSortBy] = useState<SortKey>("project");
   const [editing, setEditing] = useState<PortfolioUnit | null>(null);
   const [showInactive, setShowInactive] = useState(false);
@@ -85,15 +97,24 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onNot
     }
   }, [editing]);
 
-  const hasActiveFilters = Boolean(search || region || projectFilter || yearFilter || typologyFilter || showInactive);
+  const hasActiveFilters = Boolean(
+    search || region || projectFilter || yearFilter || typologyFilter || validityFilter !== "all" || showInactive,
+  );
   const clearFilters = () => {
     setSearch("");
     setRegion("");
     setProjectFilter("");
     setYearFilter("");
     setTypologyFilter("");
+    setValidityFilter("all");
     setShowInactive(false);
   };
+
+  const governanceById = useMemo(
+    () => new Map(workspace.portfolio.map((unit) => [unit.id, evaluateUnitGovernance(unit)])),
+    [workspace.portfolio],
+  );
+  const governanceSummary = useMemo(() => summarizeCatalogGovernance(workspace.portfolio), [workspace.portfolio]);
 
   const catalog = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("pt-BR");
@@ -106,10 +127,17 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onNot
       .filter((unit) => {
         const matchesQuery =
           !query ||
-          `${unit.project} ${unit.neighborhood} ${unit.typology} ${unit.deliveryText}`
+          `${unit.project} ${unit.neighborhood} ${unit.typology} ${unit.deliveryText} ${unit.tableType ?? ""} ${unit.source}`
             .toLocaleLowerCase("pt-BR")
             .includes(query);
-        return matchesQuery && (showInactive || unit.active !== false);
+        if (!matchesQuery || (!showInactive && unit.active === false)) return false;
+        if (validityFilter === "all") return true;
+        const gov = governanceById.get(unit.id);
+        if (!gov) return true;
+        if (validityFilter === "valid") return gov.validity === "valid";
+        if (validityFilter === "expired") return gov.validity === "expired";
+        if (validityFilter === "unverified") return gov.validity === "unverified";
+        return gov.needsAttention;
       })
       .sort((a, b) => {
         if (sortBy === "price-asc") {
@@ -125,7 +153,7 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onNot
         }
         return a.project.localeCompare(b.project, "pt-BR") || (unitPrice(a) ?? Infinity) - (unitPrice(b) ?? Infinity);
       });
-  }, [workspace.portfolio, search, projectFilter, yearFilter, typologyFilter, region, showInactive, sortBy]);
+  }, [workspace.portfolio, search, projectFilter, yearFilter, typologyFilter, region, validityFilter, showInactive, sortBy, governanceById]);
 
   const deliveryYearOptions = useMemo(() => presentDeliveryYears(workspace.portfolio), [workspace.portfolio]);
   const typologyOptions = useMemo(() => presentTypologyClasses(workspace.portfolio), [workspace.portfolio]);
@@ -253,12 +281,29 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onNot
       </div>
       <div className="catalog-caveat">
         <span className="caveat-stamp">NOV/26</span>
-        <div>
+        <div className="catalog-caveat-copy">
           <strong>Base de referência — confirme antes de apresentar.</strong>
           <p>
             Valores, campanhas e entregas são referência de nov/2026. Verifique a unidade, o espelho vigente e o
             cronograma oficial; disponibilidade não é consultada pelo site.
           </p>
+          <div className="catalog-health-pills">
+            <span className="governance-pill tone-neutral">{governanceSummary.activeCount} ativas</span>
+            {governanceSummary.validCount > 0 && (
+              <span className="governance-pill tone-ok">{governanceSummary.validCount} vigente(s)</span>
+            )}
+            {governanceSummary.expiringCount > 0 && (
+              <span className="governance-pill tone-warning">{governanceSummary.expiringCount} vencendo</span>
+            )}
+            {governanceSummary.expiredCount > 0 && (
+              <span className="governance-pill tone-danger">{governanceSummary.expiredCount} vencida(s)</span>
+            )}
+            {governanceSummary.deliveryPendingCount > 0 && (
+              <span className="governance-pill tone-warning">
+                {governanceSummary.deliveryPendingCount} entrega(s) a confirmar
+              </span>
+            )}
+          </div>
         </div>
       </div>
       <div className="catalog-toolbar panel">
@@ -335,6 +380,19 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onNot
           </select>
         </label>
         <label className="filter-select">
+          <select
+            aria-label="Filtrar por validade e conferência"
+            value={validityFilter}
+            onChange={(event) => setValidityFilter(event.target.value as ValidityFilter)}
+          >
+            <option value="all">Validade: todas</option>
+            <option value="attention">Atenção / a confirmar</option>
+            <option value="valid">Vigentes</option>
+            <option value="expired">Vencidas</option>
+            <option value="unverified">Sem validade</option>
+          </select>
+        </label>
+        <label className="filter-select">
           <select aria-label="Ordenar unidades" value={sortBy} onChange={(event) => setSortBy(event.target.value as SortKey)}>
             <option value="project">Ordenar: A–Z</option>
             <option value="price-asc">Menor preço</option>
@@ -351,8 +409,30 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onNot
             <RotateCcw size={13} /> Limpar
           </button>
         )}
-        <span className="result-count">{catalog.length} unidades</span>
-        <span className="compare-count">{compared.length}/5 comparar</span>
+        <div className="catalog-toolbar-meta">
+          <span className="result-count">{catalog.length} unidades</span>
+          <span className="compare-count">{compared.length}/5 comparar</span>
+          <div className="catalog-view-toggle" role="group" aria-label="Modo de visualização do catálogo">
+            <button
+              type="button"
+              className={`view-toggle-btn ${viewMode === "cards" ? "active" : ""}`}
+              aria-pressed={viewMode === "cards"}
+              onClick={() => setViewMode("cards")}
+              title="Visualização em cards"
+            >
+              <LayoutGrid size={14} /> Cards
+            </button>
+            <button
+              type="button"
+              className={`view-toggle-btn ${viewMode === "list" ? "active" : ""}`}
+              aria-pressed={viewMode === "list"}
+              onClick={() => setViewMode("list")}
+              title="Visualização em lista tabular"
+            >
+              <List size={14} /> Lista
+            </button>
+          </div>
+        </div>
       </div>
 
       {compared.length > 0 && (
@@ -444,81 +524,207 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onNot
         </section>
       )}
 
-      <div className="catalog-layout">
+      <div className={`catalog-layout ${editing ? "has-editor" : ""}`}>
         <section className="catalog-list" aria-label="Unidades cadastradas">
           {catalog.length ? (
-            catalog.map((unit) => (
-              <article className={`catalog-card panel ${unit.active === false ? "inactive" : ""}`} key={unit.id}>
-                <div className="catalog-card-main">
-                  <div className="catalog-project-line">
-                    <span className="catalog-region-dot" />
-                    <span>{classifyRegion(unit)}</span>
-                    <span className="source-pill">
-                      {unit.source.startsWith("Prompt")
-                        ? "BASE NOV/26"
-                        : unit.source.toLocaleLowerCase("pt-BR").includes("manual")
-                          ? "MANUAL"
-                          : "ARQUIVO"}
-                    </span>
-                    {unit.active === false && <span className="source-pill inactive-pill">INATIVA</span>}
-                  </div>
-                  <h3>{unit.project}</h3>
-                  <div className="catalog-unit-line">
-                    {unit.typology}
-                    {unit.areaText ? ` · ${unit.areaText}` : unit.areaM2 ? ` · ${unit.areaM2} m²` : ""}
-                  </div>
-                  <div className="catalog-meta">
-                    <span>
-                      <MapPin size={13} />
-                      {unit.neighborhood || "Bairro não informado"}
-                    </span>
-                    <span>{deliveryLabel(unit)}</span>
-                    <span>{unit.parking === true ? "Com vaga" : unit.parking === false ? "Sem vaga" : "Vaga a confirmar"}</span>
-                  </div>
-                  <p className="catalog-note">
-                    Fonte: {unit.source} · Data da tabela: {unit.sourceDate}
-                    {unit.versionGroupId ? " · versão vinculada" : ""}
-                  </p>
-                  {unit.internalNote && <p className="catalog-note">{unit.internalNote}</p>}
+            viewMode === "list" ? (
+              <div className="panel catalog-table-panel">
+                <div className="compare-table-wrap">
+                  <table className="compare-table catalog-list-table">
+                    <thead>
+                      <tr>
+                        <th>Empreendimento / tipologia</th>
+                        <th>Região · bairro</th>
+                        <th>Entrega</th>
+                        <th>Preço de referência</th>
+                        <th>Origem e validade</th>
+                        <th>Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {catalog.map((unit) => {
+                        const gov = governanceById.get(unit.id) ?? evaluateUnitGovernance(unit);
+                        return (
+                          <tr key={unit.id} className={unit.active === false ? "inactive-row" : ""}>
+                            <td>
+                              <strong>{unit.project}</strong>
+                              <small>
+                                {unit.typology}
+                                {unit.areaText ? ` · ${unit.areaText}` : unit.areaM2 ? ` · ${unit.areaM2} m²` : ""}
+                                {unit.parking === true ? " · c/ vaga" : unit.parking === false ? " · s/ vaga" : ""}
+                              </small>
+                            </td>
+                            <td>
+                              {classifyRegion(unit)}
+                              <small>{unit.neighborhood || "Bairro não informado"}</small>
+                            </td>
+                            <td>
+                              {deliveryLabel(unit)}
+                              {gov.monthsUntilDelivery !== null && (
+                                <small>~{gov.monthsUntilDelivery} {gov.monthsUntilDelivery === 1 ? "mês" : "meses"}</small>
+                              )}
+                              {gov.deliveryNeedsConfirmation && <small className="tone-warning-text">Confirmar no espelho</small>}
+                            </td>
+                            <td>
+                              <strong>{priceLabel(unit)}</strong>
+                              {gov.appraisalEntries.length > 0 && <small>{formatAppraisalSummary(gov)}</small>}
+                            </td>
+                            <td>
+                              <div className="catalog-table-badges">
+                                <span className={`governance-pill tone-${gov.validityTone}`}>{gov.validityLabel}</span>
+                                {unit.active === false && <span className="source-pill inactive-pill">INATIVA</span>}
+                              </div>
+                              <small>
+                                {unit.tableType || unit.source} · {formatShortIsoDate(unit.sourceDate)}
+                                {unit.lastVerifiedAt ? ` · conf. ${formatShortIsoDate(unit.lastVerifiedAt)}` : ""}
+                              </small>
+                            </td>
+                            <td>
+                              <div className="catalog-table-actions">
+                                <label className="compare-check" title="Comparar unidade">
+                                  <input
+                                    type="checkbox"
+                                    checked={compareIds.includes(unit.id)}
+                                    disabled={!compareIds.includes(unit.id) && compareIds.length >= 5}
+                                    onChange={() => toggleCompare(unit)}
+                                  />
+                                </label>
+                                <button className="icon-button" aria-label={`Editar ${unit.project}`} onClick={() => setEditing(unit)}>
+                                  <Edit3 size={14} />
+                                </button>
+                                <button
+                                  className="button button-quiet button-small"
+                                  disabled={unit.active === false}
+                                  onClick={() => onSimulate(unit.id)}
+                                >
+                                  Simular
+                                </button>
+                                <button
+                                  className="icon-button"
+                                  title={unit.active === false ? "Reativar unidade" : "Desativar unidade"}
+                                  aria-label={unit.active === false ? "Reativar unidade" : "Desativar unidade"}
+                                  onClick={() => toggleActive(unit)}
+                                >
+                                  {unit.active === false ? <Eye size={14} /> : <EyeOff size={14} />}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
-                <div className="catalog-price-block">
-                  <small>PREÇO DE REFERÊNCIA</small>
-                  <strong>{priceLabel(unit)}</strong>
-                  <span>
-                    {unit.sourceDate} · {unit.source}
-                  </span>
-                  <div className="catalog-actions">
-                    <label className="compare-check">
-                      <input
-                        type="checkbox"
-                        checked={compareIds.includes(unit.id)}
-                        disabled={!compareIds.includes(unit.id) && compareIds.length >= 5}
-                        onChange={() => toggleCompare(unit)}
-                      />
-                      <span>Comparar</span>
-                    </label>
-                    <button className="icon-button" aria-label={`Editar ${unit.project}`} onClick={() => setEditing(unit)}>
-                      <Edit3 size={15} />
-                    </button>
-                    <button
-                      className="button button-quiet button-small"
-                      disabled={unit.active === false}
-                      onClick={() => onSimulate(unit.id)}
-                    >
-                      Simular <ArrowRight size={13} />
-                    </button>
-                    <button
-                      className="icon-button"
-                      title={unit.active === false ? "Reativar unidade" : "Desativar unidade"}
-                      aria-label={unit.active === false ? "Reativar unidade" : "Desativar unidade"}
-                      onClick={() => toggleActive(unit)}
-                    >
-                      {unit.active === false ? <Eye size={15} /> : <EyeOff size={15} />}
-                    </button>
-                  </div>
-                </div>
-              </article>
-            ))
+              </div>
+            ) : (
+              catalog.map((unit) => {
+                const gov = governanceById.get(unit.id) ?? evaluateUnitGovernance(unit);
+                const unitMaterials = onOpenMaterial ? materialsForProject(workspace.materials, unit.project) : [];
+                return (
+                  <article className={`catalog-card panel ${unit.active === false ? "inactive" : ""}`} key={unit.id}>
+                    <div className="catalog-card-main">
+                      <div className="catalog-project-line">
+                        <span className="catalog-region-dot" />
+                        <span>{classifyRegion(unit)}</span>
+                        <span className="source-pill">
+                          {unit.source.startsWith("Prompt")
+                            ? "BASE NOV/26"
+                            : unit.source.toLocaleLowerCase("pt-BR").includes("manual")
+                              ? "MANUAL"
+                              : "ARQUIVO"}
+                        </span>
+                        <span className={`governance-pill tone-${gov.validityTone}`}>{gov.validityLabel}</span>
+                        {gov.deliveryNeedsConfirmation && (
+                          <span className="governance-pill tone-warning">ENTREGA A CONFIRMAR</span>
+                        )}
+                        {unit.active === false && <span className="source-pill inactive-pill">INATIVA</span>}
+                      </div>
+                      <h3>{unit.project}</h3>
+                      <div className="catalog-unit-line">
+                        {unit.typology}
+                        {unit.areaText ? ` · ${unit.areaText}` : unit.areaM2 ? ` · ${unit.areaM2} m²` : ""}
+                      </div>
+                      <div className="catalog-meta">
+                        <span>
+                          <MapPin size={13} />
+                          {unit.neighborhood || "Bairro não informado"}
+                        </span>
+                        <span>
+                          {deliveryLabel(unit)}
+                          {gov.monthsUntilDelivery !== null
+                            ? ` (~${gov.monthsUntilDelivery} ${gov.monthsUntilDelivery === 1 ? "mês" : "meses"})`
+                            : ""}
+                        </span>
+                        <span>{unit.parking === true ? "Com vaga" : unit.parking === false ? "Sem vaga" : "Vaga a confirmar"}</span>
+                      </div>
+                      <p className="catalog-note">
+                        Fonte: {unit.tableType ? `${unit.tableType} (${unit.source})` : unit.source} · Tabela:{" "}
+                        {formatShortIsoDate(unit.sourceDate)}
+                        {unit.lastVerifiedAt ? ` · Conferido: ${formatShortIsoDate(unit.lastVerifiedAt)}` : ""}
+                        {unit.versionGroupId ? " · versão vinculada" : ""}
+                      </p>
+                      {gov.appraisalEntries.length > 0 && (
+                        <p className="catalog-note">Avaliação ref.: {formatAppraisalSummary(gov)}</p>
+                      )}
+                      {unitMaterials.length > 0 && onOpenMaterial && (
+                        <div className="material-shortcut-row">
+                          {unitMaterials.slice(0, 4).map((mat) => (
+                            <button
+                              key={mat.id}
+                              type="button"
+                              className="material-chip-btn"
+                              title={`Abrir material privado: ${mat.name}`}
+                              onClick={() => onOpenMaterial(mat)}
+                            >
+                              <FileText size={11} /> {MATERIAL_CATEGORY_META[mat.category].shortLabel}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {unit.internalNote && <p className="catalog-note">{unit.internalNote}</p>}
+                    </div>
+                    <div className="catalog-price-block">
+                      <small>PREÇO DE REFERÊNCIA</small>
+                      <strong>{priceLabel(unit)}</strong>
+                      <span>
+                        {unitPrice(unit) !== null
+                          ? `Ato mín. 2,5%: ${formatBRL(minimumActForPrice(unitPrice(unit)!))}`
+                          : "Confirmar valor vigente"}
+                      </span>
+                      <div className="catalog-actions">
+                        <label className="compare-check">
+                          <input
+                            type="checkbox"
+                            checked={compareIds.includes(unit.id)}
+                            disabled={!compareIds.includes(unit.id) && compareIds.length >= 5}
+                            onChange={() => toggleCompare(unit)}
+                          />
+                          <span>Comparar</span>
+                        </label>
+                        <button className="icon-button" aria-label={`Editar ${unit.project}`} onClick={() => setEditing(unit)}>
+                          <Edit3 size={15} />
+                        </button>
+                        <button
+                          className="button button-quiet button-small"
+                          disabled={unit.active === false}
+                          onClick={() => onSimulate(unit.id)}
+                        >
+                          Simular <ArrowRight size={13} />
+                        </button>
+                        <button
+                          className="icon-button"
+                          title={unit.active === false ? "Reativar unidade" : "Desativar unidade"}
+                          aria-label={unit.active === false ? "Reativar unidade" : "Desativar unidade"}
+                          onClick={() => toggleActive(unit)}
+                        >
+                          {unit.active === false ? <Eye size={15} /> : <EyeOff size={15} />}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })
+            )
           ) : (
             <div className="panel catalog-empty">
               <Search size={20} />
@@ -560,6 +766,14 @@ function UnitEditor({
 }) {
   const [form, setForm] = useState<PortfolioUnit>(unit);
   const update = (patch: Partial<PortfolioUnit>) => setForm((current) => ({ ...current, ...patch }));
+  const updateAppraisal = (key: keyof UnitAppraisalCents, value: number | null) => {
+    setForm((current) => {
+      const next: UnitAppraisalCents = { ...(current.appraisalCents ?? {}) };
+      if (value && value > 0) next[key] = value;
+      else delete next[key];
+      return { ...current, appraisalCents: Object.keys(next).length ? next : undefined };
+    });
+  };
   return (
     <aside className="panel unit-editor">
       <div className="section-heading">
@@ -715,6 +929,97 @@ function UnitEditor({
           <span>Data da tabela</span>
           <input type="date" value={form.sourceDate} onChange={(e) => update({ sourceDate: e.target.value })} />
         </label>
+        <label className="form-field span-2">
+          <span>Tipo / modalidade da tabela (opcional)</span>
+          <input
+            value={form.tableType ?? ""}
+            onChange={(e) => update({ tableType: e.target.value || undefined })}
+            placeholder="Ex.: Tabela Financiada Repasse Imediato, Campanha Virada"
+          />
+        </label>
+        <label className="form-field">
+          <span>Validade da tabela</span>
+          <input
+            type="date"
+            value={form.validUntil ?? ""}
+            onChange={(e) => update({ validUntil: e.target.value || undefined })}
+          />
+        </label>
+        <label className="form-field">
+          <span>Última conferência oficial</span>
+          <input
+            type="date"
+            value={form.lastVerifiedAt ?? ""}
+            onChange={(e) => update({ lastVerifiedAt: e.target.value || undefined })}
+          />
+        </label>
+        <label className="form-field span-2">
+          <span>Situação da entrega</span>
+          <select
+            value={form.deliveryStatus ?? ""}
+            onChange={(e) =>
+              update({ deliveryStatus: (e.target.value || undefined) as DeliveryConfirmationStatus | undefined })
+            }
+          >
+            <option value="">Automático (conforme mês/texto)</option>
+            <option value="confirmed">Confirmada no espelho</option>
+            <option value="preliminary">Premissa preliminar / a confirmar</option>
+            <option value="delivered">Entregue / pronto para morar</option>
+          </select>
+        </label>
+        <details className="form-field span-2 editor-appraisal-details">
+          <summary>Avaliação bancária de referência (opcional · MCMV / SBPE)</summary>
+          <div className="form-grid editor-appraisal-grid">
+            <label className="form-field">
+              <span>Avaliação MCMV</span>
+              <div className="money-control">
+                <span>R$</span>
+                <CurrencyInput
+                  value={form.appraisalCents?.mcmv ?? null}
+                  onChange={(value) => updateAppraisal("mcmv", value)}
+                  min="0"
+                  placeholder="0,00"
+                />
+              </div>
+            </label>
+            <label className="form-field">
+              <span>Avaliação MCMV 3</span>
+              <div className="money-control">
+                <span>R$</span>
+                <CurrencyInput
+                  value={form.appraisalCents?.mcmv3 ?? null}
+                  onChange={(value) => updateAppraisal("mcmv3", value)}
+                  min="0"
+                  placeholder="0,00"
+                />
+              </div>
+            </label>
+            <label className="form-field">
+              <span>Avaliação MCMV 4</span>
+              <div className="money-control">
+                <span>R$</span>
+                <CurrencyInput
+                  value={form.appraisalCents?.mcmv4 ?? null}
+                  onChange={(value) => updateAppraisal("mcmv4", value)}
+                  min="0"
+                  placeholder="0,00"
+                />
+              </div>
+            </label>
+            <label className="form-field">
+              <span>Avaliação SBPE</span>
+              <div className="money-control">
+                <span>R$</span>
+                <CurrencyInput
+                  value={form.appraisalCents?.sbpe ?? null}
+                  onChange={(value) => updateAppraisal("sbpe", value)}
+                  min="0"
+                  placeholder="0,00"
+                />
+              </div>
+            </label>
+          </div>
+        </details>
         <label className="form-field span-2">
           <span>Notas internas / pendências</span>
           <textarea rows={3} value={form.internalNote ?? ""} onChange={(e) => update({ internalNote: e.target.value })} />

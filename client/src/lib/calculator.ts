@@ -590,7 +590,8 @@ export const calculateSimulationEntry = (
     (property.deliveryYear && property.deliveryMonth
       ? { year: property.deliveryYear, month: property.deliveryMonth }
       : null);
-  const shortFlow = isShortOrImmediateDelivery(deliveryDate, property.deliveryText, simulation.actDate);
+  const deliveryTextForCalculation = property.deliveryDateSource ? "" : property.deliveryText;
+  const shortFlow = isShortOrImmediateDelivery(deliveryDate, deliveryTextForCalculation, simulation.actDate);
   const autoMonthlyCount = deliveryDate && !shortFlow ? countMonthlyPayments(simulation.actDate, deliveryDate) : null;
   const monthlyCount = simulation.monthlyCountOverride ?? autoMonthlyCount;
   const autoAnnuals: AnnualPayment[] =
@@ -613,7 +614,7 @@ export const calculateSimulationEntry = (
     firstPriceInstallmentCents: simulation.firstPriceInstallmentCents,
     actDate: simulation.actDate,
     deliveryDate,
-    readyText: property.deliveryText,
+    readyText: deliveryTextForCalculation,
     monthlyCount,
     annualPayments,
     annualFactor: simulation.annualFactor,

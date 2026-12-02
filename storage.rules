@@ -1,0 +1,28 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /users/{userId}/materials/{category}/{fileName} {
+      allow read: if request.auth != null
+        && request.auth.uid == userId
+        && category in ['books', 'masterplans', 'tabelas', 'outros'];
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && category in ['books', 'masterplans', 'tabelas', 'outros']
+        && request.resource != null
+        && request.resource.size <= 55 * 1024 * 1024
+        && (
+          request.resource.contentType == 'application/pdf'
+          || request.resource.contentType.matches('image/(jpeg|png|webp)')
+        );
+
+      allow delete: if request.auth != null
+        && request.auth.uid == userId
+        && category in ['books', 'masterplans', 'tabelas', 'outros'];
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

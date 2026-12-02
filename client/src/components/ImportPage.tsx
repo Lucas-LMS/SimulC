@@ -1,15 +1,24 @@
-import { useRef, useState } from "react";
-import { AlertCircle, ArrowDownToLine, Check, FileImage, FileText, Info, LoaderCircle, Plus, ScanText, Trash2, Upload, X } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { AlertCircle, ArrowDownToLine, Check, FileImage, FileText, GitCompareArrows, Info, LoaderCircle, Plus, ScanText, Trash2, Upload, X } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { ImportedDocument, WorkspaceData } from "../lib/models";
 import type { PortfolioUnit } from "../data/portfolio";
 import { parseTableFile, type ImportProgress } from "../lib/importFiles";
 import { deleteOriginalFile, getOriginalFile, saveOriginalFile } from "../lib/fileStore";
 import { compareTableDates, findCatalogVersionMatches, normalizeCatalogTypology } from "../lib/catalogVersion";
-import { formatBRL } from "../lib/money";
+import {
+  applyBatchCandidates,
+  detectTableMetadata,
+  evaluateCandidateDiff,
+  summarizeDocumentDiff,
+  type CandidateDiffItem,
+} from "../lib/catalogDiff";
+import { formatBRL, formatNumber } from "../lib/money";
 import { createId } from "../lib/storage";
 import { CATALOG_REGIONS } from "../lib/catalogFilters";
 import CurrencyInput from "./CurrencyInput";
+
+type DiffFilter = "all" | "changed" | "new" | "unchanged" | "other";
 
 const REGIONS: PortfolioUnit["region"][] = [...CATALOG_REGIONS];
 
@@ -33,7 +42,35 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
   const [dragOver, setDragOver] = useState(false);
   const [selectedId, setSelectedId] = useState("");
   const [versionSelections, setVersionSelections] = useState<Record<string, string>>({});
+  const [diffFilter, setDiffFilter] = useState<DiffFilter>("all");
   const selected = workspace.documents.find((item) => item.id === selectedId) ?? workspace.documents[0] ?? null;
+
+  const diffRows = useMemo<CandidateDiffItem[]>(() => {
+    if (!selected) return [];
+    return selected.candidatePrices.map((candidate, index) =>
+      evaluateCandidateDiff(
+        candidate,
+        index,
+        workspace.portfolio,
+        selected.tableDate,
+        versionSelections[`${selected.id}:${index}`],
+      ),
+    );
+  }, [selected, workspace.portfolio, versionSelections]);
+
+  const diffSummary = useMemo(() => summarizeDocumentDiff(diffRows), [diffRows]);
+
+  const filteredDiffRows = useMemo(() => {
+    if (diffFilter === "all") return diffRows;
+    return diffRows.filter((row) => {
+      if (diffFilter === "changed") {
+        return row.kind === "price_changed" || row.kind === "delivery_changed" || row.kind === "price_and_delivery_changed";
+      }
+      if (diffFilter === "new") return row.kind === "new";
+      if (diffFilter === "unchanged") return row.kind === "unchanged";
+      return row.kind === "historical" || row.kind === "incomplete" || row.kind === "added";
+    });
+  }, [diffRows, diffFilter]);
 
   const saveDocument = (document: ImportedDocument) => {
     setWorkspace((current) => ({ ...current, documents: current.documents.some((item) => item.id === document.id) ? current.documents.map((item) => item.id === document.id ? document : item) : [document, ...current.documents] }));
@@ -43,9 +80,13 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
     setBusy(true); setError(""); setNotice(""); setProgress({ stage: "reading", progress: 0, detail: "Preparando arquivo no navegador." });
     try {
       const parsed = await parseTableFile(file, true, setProgress);
+      const detectedMeta = detectTableMetadata(parsed.rawText);
       const record: ImportedDocument = {
         id: parsed.id, name: parsed.name, mimeType: parsed.mimeType, sizeBytes: parsed.sizeBytes,
-        importedAt: parsed.importedAt, tableDate: "", source: parsed.source,
+        importedAt: parsed.importedAt, tableDate: detectedMeta.tableDate ?? "",
+        tableType: detectedMeta.tableType,
+        validUntil: detectedMeta.validUntil,
+        source: parsed.source,
         rawText: parsed.rawText, note: parsed.note, status: "draft", candidatePrices: parsed.candidatePrices,
         pagesProcessed: parsed.pagesProcessed, pagesTotal: parsed.pagesTotal,
       };
@@ -100,6 +141,8 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
       priceCents: candidate.priceCents, deliveryMonth: candidate.deliveryMonth, deliveryYear: candidate.deliveryYear,
       deliveryText: candidate.deliveryText.trim() || "Entrega a confirmar",
       source: doc.name, sourceDate: doc.tableDate,
+      tableType: doc.tableType?.trim() || undefined,
+      validUntil: doc.validUntil?.trim() || undefined,
       internalNote: `Valor extraído e revisado manualmente no Cury Fluxo. Confirme unidade, tabela e disponibilidade no espelho oficial. Trecho de origem: ${candidate.label}`,
       active: !historicalOnly, versionGroupId,
     };
@@ -132,6 +175,57 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
     await deleteOriginalFile(doc.id).catch(() => undefined);
     setSelectedId(""); setNotice("Documento removido.");
   };
+  const markVisibleReadyConfirmed = (doc: ImportedDocument) => {
+    const eligibleIndices = new Set(
+      filteredDiffRows
+        .filter((row) => !row.candidate.addedUnitId && row.batchMode !== "none")
+        .map((row) => row.index),
+    );
+    if (!eligibleIndices.size) {
+      setNotice("Nenhum item visível está completo e elegível para confirmação em lote (preencha empreendimento, tipologia, preço e data posterior).");
+      return;
+    }
+    const rows = doc.candidatePrices.map((candidate, idx) =>
+      eligibleIndices.has(idx) ? { ...candidate, confirmed: true } : candidate,
+    );
+    saveDocument({ ...doc, candidatePrices: rows, status: "draft" });
+    setNotice(`${eligibleIndices.size} item(ns) marcado(s) como conferido(s). Revise o resumo de diferenças e clique em Aplicar em lote.`);
+  };
+
+  const applyConfirmedBatch = (doc: ImportedDocument) => {
+    if (!doc.tableDate) {
+      setNotice("Confirme a data real da tabela/campanha antes de aplicar atualizações em lote.");
+      return;
+    }
+    const readyRows = diffRows.filter((row) => row.canApplyInBatch);
+    if (!readyRows.length) {
+      setNotice("Nenhum item conferido e elegível para aplicação em lote.");
+      return;
+    }
+    const newItems = readyRows.filter((row) => row.batchMode === "new").length;
+    const supersedeItems = readyRows.filter((row) => row.batchMode === "supersede").length;
+    const confirmed = window.confirm(
+      `Aplicar ${readyRows.length} item(ns) da tabela "${doc.name}" (${doc.tableDate}) no catálogo local?\n\n` +
+        `• Novas unidades / variações: ${newItems}\n` +
+        `• Atualizações de versão (anteriores preservadas como INATIVAS): ${supersedeItems}\n` +
+        `${doc.validUntil ? `• Validade aplicada: ${doc.validUntil}\n` : ""}` +
+        `\nProsseguir?`,
+    );
+    if (!confirmed) return;
+
+    const result = applyBatchCandidates(workspace.portfolio, doc, versionSelections);
+    setWorkspace((current) => ({
+      ...current,
+      portfolio: result.nextPortfolio,
+      documents: current.documents.map((item) =>
+        item.id === doc.id ? { ...item, candidatePrices: result.nextCandidates } : item,
+      ),
+    }));
+    setNotice(
+      `Lote aplicado: ${result.createdCount} nova(s) unidade(s) e ${result.supersededCount} atualização(ões) de versão (anteriores preservadas como inativas).`,
+    );
+  };
+
   const markReviewed = (doc: ImportedDocument) => {
     patchDocument(doc.id, { status: "reviewed", note: "Texto extraído revisado pelo consultor. Isso não confirma preço, disponibilidade ou condição comercial vigente." });
     setNotice("Documento marcado como revisado localmente. Confirme a tabela vigente no espelho oficial.");
@@ -158,8 +252,127 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
           {selected ? <>
             <div className="section-heading"><div><span className="eyebrow">REVISÃO DO RASCUNHO</span><h2>{selected.name}</h2></div><button className="icon-button danger-quiet" title="Remover documento" aria-label={`Remover documento ${selected.name}`} onClick={() => void removeDocument(selected)}><Trash2 size={16} /></button></div>
             <div className="document-meta"><span>Importado {dateLabel(selected.importedAt)}</span><span>{bytesLabel(selected.sizeBytes)}</span><span>Origem: {selected.source}</span><button className="text-button" onClick={() => void openOriginal(selected)}><ArrowDownToLine size={13} /> Abrir original</button></div>
-              <div className="form-grid document-meta-fields"><label className="form-field"><span>Data da tabela / campanha</span><input type="date" value={selected.tableDate} onChange={(event) => patchDocument(selected.id, { tableDate: event.target.value, source: selected.name })} /><small>Não é a data de importação; confirme no documento antes de cadastrar.</small></label><label className="form-field"><span>Nota interna</span><input value={selected.note} onChange={(event) => patchDocument(selected.id, { note: event.target.value })} /></label></div>
+              <div className="form-grid document-meta-fields">
+                <label className="form-field"><span>Data da tabela / campanha</span><input type="date" value={selected.tableDate} onChange={(event) => patchDocument(selected.id, { tableDate: event.target.value, source: selected.name })} /><small>Não é a data de importação; confirme no documento antes de cadastrar.</small></label>
+                <label className="form-field"><span>Validade da tabela (opcional)</span><input type="date" value={selected.validUntil ?? ""} onChange={(event) => patchDocument(selected.id, { validUntil: event.target.value || undefined })} /><small>Aplicada automaticamente às unidades cadastradas/atualizadas deste arquivo.</small></label>
+                <label className="form-field"><span>Tipo / modalidade da tabela</span><input value={selected.tableType ?? ""} onChange={(event) => patchDocument(selected.id, { tableType: event.target.value || undefined })} placeholder="Ex.: Tabela Financiada Repasse Imediato" /></label>
+                <label className="form-field"><span>Nota interna</span><input value={selected.note} onChange={(event) => patchDocument(selected.id, { note: event.target.value })} /></label>
+              </div>
             {selected.pagesTotal !== undefined && <div className="field-note"><Info size={14} /><span>{selected.pagesProcessed ?? 0} de {selected.pagesTotal} páginas processadas. {selected.pagesTotal > (selected.pagesProcessed ?? 0) ? "As páginas restantes não foram processadas para controlar o tempo de OCR." : ""}</span></div>}
+            {selected.candidatePrices.length > 0 && (
+              <section className="diff-summary-panel" aria-label="Comparação com o catálogo atual">
+                <div className="diff-summary-head">
+                  <div>
+                    <span className="eyebrow"><GitCompareArrows size={12} /> DIFF CONTRA O CATÁLOGO ATUAL</span>
+                    <h3>Revisão em lote antes de salvar</h3>
+                  </div>
+                  <div className="diff-batch-actions">
+                    <button
+                      type="button"
+                      className="button button-quiet button-small"
+                      onClick={() => markVisibleReadyConfirmed(selected)}
+                    >
+                      Marcar prontos como conferidos
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-primary button-small"
+                      disabled={!selected.tableDate || diffSummary.readyForBatchCount === 0}
+                      onClick={() => applyConfirmedBatch(selected)}
+                    >
+                      <Check size={14} /> Aplicar {diffSummary.readyForBatchCount} em lote
+                    </button>
+                  </div>
+                </div>
+                <div className="catalog-health-pills">
+                  <span className="governance-pill tone-ok">{diffSummary.newCount} nova(s)</span>
+                  <span className="governance-pill tone-warning">{diffSummary.changedCount} alterada(s)</span>
+                  <span className="governance-pill tone-neutral">{diffSummary.unchangedCount} sem alteração</span>
+                  {diffSummary.historicalCount > 0 && (
+                    <span className="governance-pill tone-neutral">{diffSummary.historicalCount} mesma data/anterior</span>
+                  )}
+                  {diffSummary.incompleteCount > 0 && (
+                    <span className="governance-pill tone-neutral">{diffSummary.incompleteCount} a completar</span>
+                  )}
+                  {diffSummary.addedCount > 0 && (
+                    <span className="governance-pill tone-ok">{diffSummary.addedCount} aplicada(s)</span>
+                  )}
+                </div>
+                <div className="diff-filter-pills" role="group" aria-label="Filtrar diferenças">
+                  {(
+                    [
+                      ["all", `Todos (${diffSummary.total})`],
+                      ["changed", `Alteradas (${diffSummary.changedCount})`],
+                      ["new", `Novas (${diffSummary.newCount})`],
+                      ["unchanged", `Sem alteração (${diffSummary.unchangedCount})`],
+                      ["other", `Pendentes / Histórico (${diffSummary.incompleteCount + diffSummary.historicalCount + diffSummary.addedCount})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`status-pill-btn ${diffFilter === key ? "active" : ""}`}
+                      onClick={() => setDiffFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="compare-table-wrap diff-table-wrap">
+                  <table className="compare-table diff-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Unidade</th>
+                        <th>Status</th>
+                        <th>Catálogo atual</th>
+                        <th>Nova tabela (Δ)</th>
+                        <th>Conferido</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredDiffRows.map((row) => (
+                        <tr key={`diff-${selected.id}-${row.index}`}>
+                          <td>{String(row.index + 1).padStart(2, "0")}</td>
+                          <td>
+                            <strong>{row.candidate.project || "Projeto pendente"}</strong>
+                            <small>{row.candidate.typology || row.candidate.label.slice(0, 60)}</small>
+                          </td>
+                          <td>
+                            <span className={`governance-pill tone-${row.tone}`}>{row.kindLabel}</span>
+                          </td>
+                          <td>
+                            {row.previousPriceCents !== null ? formatBRL(row.previousPriceCents) : "—"}
+                            {row.chosenMatch && <small>{row.chosenMatch.sourceDate}</small>}
+                          </td>
+                          <td>
+                            <strong>{formatBRL(row.candidate.priceCents)}</strong>
+                            {row.priceDeltaCents !== null && row.priceDeltaCents !== 0 && (
+                              <small className={row.priceDeltaCents > 0 ? "diff-delta-up" : "diff-delta-down"}>
+                                {row.priceDeltaCents > 0 ? "+" : ""}
+                                {formatBRL(row.priceDeltaCents)}
+                                {row.priceDeltaPercent !== null
+                                  ? ` (${row.priceDeltaPercent > 0 ? "+" : ""}${formatNumber(row.priceDeltaPercent, 1)}%)`
+                                  : ""}
+                              </small>
+                            )}
+                          </td>
+                          <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`Confirmar item ${row.index + 1} para lote`}
+                              checked={row.candidate.confirmed}
+                              disabled={Boolean(row.candidate.addedUnitId) || row.kind === "incomplete"}
+                              onChange={(event) => patchCandidate(selected, row.index, { confirmed: event.target.checked })}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
             <div className="candidate-section"><div className="candidate-heading"><div><h3>Valores candidatos detectados</h3><p>Confira linha e valor no original, preencha empreendimento/tipologia, marque revisado e só então cadastre.</p></div><span>{selected.candidatePrices.length} itens</span></div>
               {selected.candidatePrices.length ? <div className="candidate-list">{selected.candidatePrices.map((candidate, index) => {
                 const matches = findCatalogVersionMatches(workspace.portfolio, candidate);

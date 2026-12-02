@@ -1,14 +1,16 @@
 const DB_NAME = "cury-fluxo-files";
 const STORE_NAME = "originals";
 const BACKUP_STORE = "automatic-backups";
+const MATERIAL_STORE = "material-handles";
 const MAX_BACKUPS = 10;
 
 const openDB = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 2);
+    const request = indexedDB.open(DB_NAME, 3);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME);
       if (!request.result.objectStoreNames.contains(BACKUP_STORE)) request.result.createObjectStore(BACKUP_STORE);
+      if (!request.result.objectStoreNames.contains(MATERIAL_STORE)) request.result.createObjectStore(MATERIAL_STORE);
     };
     request.onblocked = () => reject(new Error("Armazenamento local bloqueado por outra aba aberta."));
     request.onsuccess = () => resolve(request.result);
@@ -99,6 +101,88 @@ export const listAutomaticBackups = async (): Promise<AutomaticBackup[]> => {
       request.onsuccess = () =>
         resolve((request.result as AutomaticBackup[]).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
       request.onerror = () => reject(request.error ?? new Error("Não foi possível ler os backups automáticos."));
+    });
+  } finally {
+    db.close();
+  }
+};
+
+export interface LocalFileHandleLike {
+  kind: "file";
+  name: string;
+  getFile: () => Promise<File>;
+  queryPermission?: (descriptor?: { mode?: "read" | "readwrite" }) => Promise<PermissionState>;
+  requestPermission?: (descriptor?: { mode?: "read" | "readwrite" }) => Promise<PermissionState>;
+}
+
+export type StoredMaterialEntry = Blob | LocalFileHandleLike;
+
+export const saveLocalMaterialEntry = async (id: string, entry: StoredMaterialEntry): Promise<void> => {
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(MATERIAL_STORE, "readwrite");
+      tx.objectStore(MATERIAL_STORE).put(entry, id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Não foi possível vincular o material localmente."));
+    });
+  } finally {
+    db.close();
+  }
+};
+
+export const saveLocalMaterialBatch = async (entries: Array<{ id: string; entry: StoredMaterialEntry }>): Promise<void> => {
+  if (!entries.length) return;
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(MATERIAL_STORE, "readwrite");
+      const store = tx.objectStore(MATERIAL_STORE);
+      for (const item of entries) {
+        store.put(item.entry, item.id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Não foi possível vincular os materiais localmente."));
+    });
+  } finally {
+    db.close();
+  }
+};
+
+export const getLocalMaterialBlob = async (id: string): Promise<Blob | null> => {
+  const db = await openDB();
+  try {
+    const entry = await new Promise<StoredMaterialEntry | null>((resolve, reject) => {
+      const request = db.transaction(MATERIAL_STORE, "readonly").objectStore(MATERIAL_STORE).get(id);
+      request.onsuccess = () => resolve((request.result as StoredMaterialEntry | undefined) ?? null);
+      request.onerror = () => reject(request.error ?? new Error("Não foi possível acessar o material local."));
+    });
+    if (!entry) return null;
+    if (entry instanceof Blob) return entry;
+    if (typeof entry.getFile === "function") {
+      const perm = entry.queryPermission ? await entry.queryPermission({ mode: "read" }) : "granted";
+      if (perm !== "granted" && entry.requestPermission) {
+        const nextPerm = await entry.requestPermission({ mode: "read" });
+        if (nextPerm !== "granted") {
+          throw new Error("Permissão de leitura da pasta local não foi concedida neste navegador.");
+        }
+      }
+      return entry.getFile();
+    }
+    return null;
+  } finally {
+    db.close();
+  }
+};
+
+export const deleteLocalMaterialEntry = async (id: string): Promise<void> => {
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(MATERIAL_STORE, "readwrite");
+      tx.objectStore(MATERIAL_STORE).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Não foi possível remover o vínculo local."));
     });
   } finally {
     db.close();

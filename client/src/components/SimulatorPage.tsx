@@ -4,7 +4,7 @@ import {
   Gauge, Image as ImageIcon, Info, LoaderCircle, Plus, Presentation, Printer, RotateCcw, Save, Send, ShieldCheck, Trash2, TrendingUp, Upload, UserPlus, X,
 } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
-import type { AnnualPayment, ClientPriceProfile, ClientProfile, PaymentDate, SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
+import type { AnnualPayment, ClientPriceProfile, ClientProfile, PaymentDate, PrivateMaterialItem, SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
 import type { PortfolioUnit } from "../data/portfolio";
 import type { AppToast } from "../pages/Home";
 import { calculateAll, calculateSimulationEntry, minimumActForPrice, suggestRobustAct, type FlowScenario, type FullCalculation } from "../lib/calculator";
@@ -28,6 +28,9 @@ import { parseGpmText, type GpmSuggestions } from "../lib/gpm";
 import { getImageFromClipboardData, readClipboardImage } from "../lib/clipboard";
 import { recommendUnitsForLead } from "../lib/leads";
 import { clientPriceProfileToSimulation, projectClientPriceProfile } from "../lib/clientPriceProfile";
+import { evaluateUnitGovernance, formatAppraisalSummary, formatShortIsoDate } from "../lib/catalogGovernance";
+import { materialsForProject, MATERIAL_CATEGORY_META } from "../lib/materials";
+import { PRE_PROPOSAL_CHECKLIST } from "../lib/brokerSupport";
 import CurrencyInput from "./CurrencyInput";
 import SearchableUnitSelect from "./SearchableUnitSelect";
 import { CashflowTimelineChart, IncomeCommitmentGauge, PriceCompositionBar } from "./SimulationCharts";
@@ -44,6 +47,7 @@ interface Props {
   onClientSelected?: (clientId: string) => void;
   onAddSimulation: (clientId: string, propertyId: string, comparisonGroupId?: string) => void;
   onCreateClient: (client: ClientProfile) => void;
+  onOpenMaterial?: (item: PrivateMaterialItem) => void;
   onNotify?: (toast: AppToast) => void;
 }
 
@@ -167,6 +171,7 @@ export default function SimulatorPage({
   onClientSelected,
   onAddSimulation,
   onCreateClient,
+  onOpenMaterial,
   onNotify,
 }: Props) {
   const initial = activeSimulation ?? makeNewSimulation("", workspace.portfolio[0]?.id ?? "");
@@ -194,6 +199,19 @@ export default function SimulatorPage({
   const [gpmSourceName, setGpmSourceName] = useState("Informado manualmente no simulador");
   const [recommendationsExpanded, setRecommendationsExpanded] = useState(false);
   const [nextPropertyId, setNextPropertyId] = useState("");
+  const [preSendChecks, setPreSendChecks] = useState<Record<string, boolean>>({});
+  const preSendDoneCount = PRE_PROPOSAL_CHECKLIST.filter((item) => preSendChecks[item.id]).length;
+  const [collapsedSections, setCollapsedSections] = useState<Record<"01" | "02" | "03" | "04", boolean>>(() => {
+    const narrow = typeof window !== "undefined" && window.innerWidth <= 820;
+    return { "01": false, "02": narrow, "03": narrow, "04": narrow };
+  });
+  const toggleSection = (key: "01" | "02" | "03" | "04") =>
+    setCollapsedSections((current) => ({ ...current, [key]: !current[key] }));
+  const anySectionCollapsed = Object.values(collapsedSections).some(Boolean);
+  const toggleAllSections = () => {
+    const next = !anySectionCollapsed;
+    setCollapsedSections({ "01": false, "02": next, "03": next, "04": next });
+  };
 
   useEffect(() => {
     if (!newClientOpen) return;
@@ -624,6 +642,11 @@ export default function SimulatorPage({
   const modeCanCopy = whatsappMode === "direta"
     ? Boolean(calculation.directVisible && calculation.directRobust?.isBalanced)
     : (calculation.robust?.isBalanced ?? false);
+  const propertyGovernance = useMemo(() => (property ? evaluateUnitGovernance(property) : null), [property]);
+  const propertyMaterials = useMemo(
+    () => (property && onOpenMaterial ? materialsForProject(workspace.materials, property.project) : []),
+    [property, workspace.materials, onOpenMaterial],
+  );
   const estimatedPriceRange = !property?.priceCents && property?.priceLowCents !== undefined;
   const comparisonEntries = useMemo(() => {
     const comparisonRecords = [
@@ -665,13 +688,77 @@ export default function SimulatorPage({
       </div>
       {draft.origin === "lead_recommendation" && <div className="reference-alert"><Info size={17} /><div><strong>Rascunho recomendado pelas preferências do lead.</strong><p>{draft.recommendation?.reasons.join(" ")} A indicação não inclui GPM/PRICE, avaliação de crédito ou disponibilidade. Revise a tabela e preencha os dados financeiros antes de apresentar.</p></div></div>}
       {notice && <div className="reference-alert"><Info size={17} /><div><strong>Atenção à entrega / simulação</strong><p>{notice}</p></div><button className="icon-button" aria-label="Fechar aviso" onClick={() => setNotice("")}><X size={15} /></button></div>}
-      <div className="simulator-topline"><div className="topline-price"><small>PREÇO DA UNIDADE</small><strong>{priceCents > 0 ? formatBRL(priceCents) : "A informar"}</strong><span>{property.project} · {property.typology}</span></div><div className="topline-stats"><StatBlock label="REGIÃO" value={property.neighborhood || property.region} sub={property.region} /><StatBlock label="ENTREGA INDICADA" value={deliveryDate ? monthLabelCapitalized(deliveryDate) : property.deliveryText} sub={deliveryDate ? `${monthlyCount ?? "—"} mensais possíveis antes das chaves` : "Mês/ano a confirmar"} /><StatBlock label="FONTE" value={property.source.startsWith("Prompt") ? "Referência nov/26" : property.source} sub="Confirme tabela e unidade" /></div></div>
+      <div className="simulator-topline"><div className="topline-price"><small>PREÇO DA UNIDADE</small><strong>{priceCents > 0 ? formatBRL(priceCents) : "A informar"}</strong><span>{property.project} · {property.typology}</span></div><div className="topline-stats"><StatBlock label="REGIÃO" value={property.neighborhood || property.region} sub={property.region} /><StatBlock label="ENTREGA INDICADA" value={deliveryDate ? monthLabelCapitalized(deliveryDate) : property.deliveryText} sub={deliveryDate ? `${monthlyCount ?? "—"} mensais possíveis antes das chaves` : "Mês/ano a confirmar"} /><StatBlock label="FONTE E VALIDADE" value={property.tableType || (property.source.startsWith("Prompt") ? "Referência nov/26" : property.source)} sub={propertyGovernance ? `${propertyGovernance.validityLabel}${property.lastVerifiedAt ? ` · conferido ${formatShortIsoDate(property.lastVerifiedAt)}` : ""}` : "Confirme tabela e unidade"} /></div></div>
+      {propertyGovernance && propertyGovernance.needsAttention && (
+        <div className={`reference-alert ${propertyGovernance.validity === "expired" ? "reference-alert-danger" : ""}`}>
+          <AlertCircle size={17} />
+          <div>
+            <strong>
+              {propertyGovernance.validity === "expired"
+                ? "Tabela desta unidade está vencida."
+                : propertyGovernance.validity === "expiring"
+                  ? "Validade desta tabela próxima do vencimento."
+                  : "Entrega desta unidade pendente de confirmação oficial."}
+            </strong>
+            <p>
+              {propertyGovernance.validity === "expired" || propertyGovernance.validity === "expiring"
+                ? `Status da tabela: ${propertyGovernance.validityLabel} (origem: ${property.source}, ${formatShortIsoDate(property.sourceDate)}). `
+                : ""}
+              {propertyGovernance.deliveryNeedsConfirmation
+                ? "A data de entrega consta como preliminar ou sem mês fechado; confirme no espelho oficial antes de apresentar."
+                : "Confirme preço vigente e disponibilidade no espelho oficial antes de enviar ao cliente."}
+            </p>
+          </div>
+        </div>
+      )}
+      {propertyGovernance && propertyGovernance.appraisalEntries.length > 0 && (
+        <div className="reference-alert">
+          <Info size={17} />
+          <div>
+            <strong>Avaliação bancária de referência cadastrada na tabela</strong>
+            <p>{formatAppraisalSummary(propertyGovernance)} · referência informativa (o simulador mantém o teto padrão de 80% sobre o preço até você informar o GPM oficial).</p>
+          </div>
+        </div>
+      )}
+      {propertyMaterials.length > 0 && onOpenMaterial && (
+        <div className="sim-materials-bar no-print">
+          <span>Materiais privados deste empreendimento:</span>
+          <div className="material-shortcut-row">
+            {propertyMaterials.slice(0, 6).map((mat) => (
+              <button
+                key={mat.id}
+                type="button"
+                className="material-chip-btn"
+                title={mat.name}
+                onClick={() => onOpenMaterial(mat)}
+              >
+                <FileText size={12} /> {MATERIAL_CATEGORY_META[mat.category].shortLabel}: {mat.name.slice(0, 28)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {estimatedPriceRange && <div className="reference-alert"><Info size={17} /><div><strong>Preço informado como faixa.</strong><p>Para esta prévia foi selecionado o menor valor da faixa ({formatBRL(property.priceLowCents)}). Confirme a unidade/andar ou altere o preço no campo abaixo; a premissa ficará visível na conferência.</p></div></div>}
       <div className="simulator-layout">
         <div className="simulator-controls">
-          <section className="panel sim-section">
-            <div className="sim-section-title"><span className="section-number">01</span><div><h2>Cliente e unidade</h2><p>Defina o perfil e a base de preço da proposta.</p></div></div>
-            <div className="form-grid">
+          <div className="sim-sections-bar no-print">
+            <span>Etapas da simulação (01–04)</span>
+            <button type="button" className="text-button" onClick={toggleAllSections}>
+              {anySectionCollapsed ? "Expandir todos os blocos" : "Recolher blocos 02–04"}
+            </button>
+          </div>
+          <section className={`panel sim-section ${collapsedSections["01"] ? "is-collapsed" : ""}`}>
+            <div className="sim-section-title">
+              <span className="section-number">01</span>
+              <div><h2>Cliente e unidade</h2><p>Defina o perfil e a base de preço da proposta.</p></div>
+              <div className="sim-section-collapse-wrap">
+                {collapsedSections["01"] && <span className="sim-section-summary-pill">{property.project}</span>}
+                <button type="button" className="icon-button sim-section-collapse-btn" aria-expanded={!collapsedSections["01"]} aria-label="Alternar bloco 01" onClick={() => toggleSection("01")}>
+                  <ChevronDown size={16} className={collapsedSections["01"] ? "" : "rotate"} />
+                </button>
+              </div>
+            </div>
+            {!collapsedSections["01"] && <div className="form-grid">
               {client && <div className="field-note span-2 client-simulation-summary"><Info size={14} /><span><strong>{client.name}</strong> · renda familiar {moneyLabel(client.incomeFamilyCents, "não informada")} · idade {client.oldestBuyerAge ? `${client.oldestBuyerAge} anos` : "não informada"}</span></div>}
               <label className="form-field span-2"><span>Perfil do cliente</span><div className="select-with-action"><select value={draft.clientId} onChange={(e) => changeClient(e.target.value)}><option value="">Selecione ou deixe sem perfil</option>{workspace.clients.map((item) => <option value={item.id} key={item.id}>{item.name}{item.incomeFamilyCents ? ` · ${formatBRL(item.incomeFamilyCents)}/mês` : ""}</option>)}</select><button className="icon-button add-inline" title="Cadastrar perfil rápido" onClick={() => setNewClientOpen(true)}><UserPlus size={16} /></button></div></label>
               <SearchableUnitSelect className="span-2" label="Empreendimento / unidade" units={workspace.portfolio} value={property.id} onChange={(propertyId) => { const selected = workspace.portfolio.find((unit) => unit.id === propertyId); const nextPrice = selected?.priceCents ?? selected?.priceLowCents ?? null; update({ propertyId, priceOverrideCents: null, deliveryOverride: null, ...clientPriceProfileToSimulation(client?.priceProfile, nextPrice), manualAmounts: {}, robustActCents: null, monthlyCountOverride: null, annualDatesOverride: null, directMonthlyCountOverride: null, directAnnualDatesOverride: null, actualShortFlowConfirmed: false }); setGpmSourceName(client?.priceProfile?.source || "Informado manualmente no simulador"); setGpmReview(null); setGpmNotice(client?.priceProfile ? projectClientPriceProfile(client.priceProfile, nextPrice).message : "PRICE/GPM pendente para esta unidade."); if (selected && (!selected.deliveryYear || !selected.deliveryMonth)) setNotice(`Entrega incompleta para ${selected.project}: ${selected.deliveryText || "mês/ano não informado"}. Informe a premissa antes de calcular o prazo.`); }} />
@@ -710,11 +797,31 @@ export default function SimulatorPage({
               <label className="form-field"><span>Status da proposta</span><select value={normalizeSimulationStatus(draft.status)} onChange={(event) => update({ status: event.target.value as SimulationStatus })}>{SIMULATION_STATUS_ORDER.map((key) => <option key={key} value={key}>{SIMULATION_STATUS_META[key].label}</option>)}</select></label>
               <label className="form-field"><span>Próximo passo / follow-up</span><input value={draft.nextStep ?? ""} onChange={(event) => update({ nextStep: event.target.value })} placeholder="Ex.: Aguardando holerite para rodar GPM" /></label>
               <div className="field-note span-2"><Info size={14} /><span>{client?.incomeComposition ? `Composição informada: ${client.incomeComposition}. ` : ""}{property.deliveryDateSource === "simulation" ? `Data salva a partir do simulador como premissa; confirme com a fonte oficial. Texto original: ${property.deliveryText}` : property.deliveryDateSource === "manual" ? `Data informada manualmente no catálogo; confirme com a fonte oficial. Texto original: ${property.deliveryText}` : property.deliveryMonth ? "Mês de entrega veio da referência do catálogo." : property.deliveryYear ? `A fonte informa apenas ${property.deliveryYear}; o mês ainda depende de confirmação.` : "Confirme o cronograma oficial antes de apresentar datas."}</span></div>
-            </div>
+            </div>}
           </section>
 
-          <section className="panel sim-section">
-              <div className="sim-section-title"><span className="section-number">02</span><div><h2>Caixa · GPM / PRICE</h2><p>Transcreva a simulação bancária; o site não calcula aprovação.</p></div><input ref={gpmFileRef} type="file" accept="application/pdf,image/*,.pdf" hidden onChange={(event) => void importGpmFile(event.target.files?.[0])} /><div className="sim-section-actions"><button className="button button-quiet button-small" disabled={!client || priceCents <= 0 || !hasPriceProfileData || gpmReview !== null} title={!client ? "Selecione um cliente primeiro" : gpmReview ? "Aplique ou descarte a revisão OCR primeiro" : "Salva os dados atuais no perfil do cliente"} onClick={savePriceProfileToClient}><Save size={14} /> Salvar PRICE no perfil</button><button className="button button-quiet button-small" disabled={gpmBusy} onClick={() => gpmFileRef.current?.click()}>{gpmBusy ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}{gpmBusy ? "Lendo arquivo…" : "Importar imagem / PDF"}</button><button type="button" className="button button-quiet button-small paste-image-button" onPaste={handleGpmPaste} onClick={() => void pasteGpmFromClipboard()} disabled={gpmBusy} title="Clique para ler a imagem copiada; se o navegador bloquear, use Ctrl+V"><ClipboardPaste size={14} /> Colar imagem</button></div></div>
+          <section className={`panel sim-section ${collapsedSections["02"] ? "is-collapsed" : ""}`}>
+              <div className="sim-section-title">
+                <span className="section-number">02</span>
+                <div><h2>Caixa · GPM / PRICE</h2><p>Transcreva a simulação bancária; o site não calcula aprovação.</p></div>
+                <input ref={gpmFileRef} type="file" accept="application/pdf,image/*,.pdf" hidden onChange={(event) => void importGpmFile(event.target.files?.[0])} />
+                <div className="sim-section-actions">
+                  {!collapsedSections["02"] && <>
+                    <button className="button button-quiet button-small" disabled={!client || priceCents <= 0 || !hasPriceProfileData || gpmReview !== null} title={!client ? "Selecione um cliente primeiro" : gpmReview ? "Aplique ou descarte a revisão OCR primeiro" : "Salva os dados atuais no perfil do cliente"} onClick={savePriceProfileToClient}><Save size={14} /> Salvar PRICE no perfil</button>
+                    <button className="button button-quiet button-small" disabled={gpmBusy} onClick={() => gpmFileRef.current?.click()}>{gpmBusy ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}{gpmBusy ? "Lendo arquivo…" : "Importar imagem / PDF"}</button>
+                    <button type="button" className="button button-quiet button-small paste-image-button" onPaste={handleGpmPaste} onClick={() => void pasteGpmFromClipboard()} disabled={gpmBusy} title="Clique para ler a imagem copiada; se o navegador bloquear, use Ctrl+V"><ClipboardPaste size={14} /> Colar imagem</button>
+                  </>}
+                  {collapsedSections["02"] && (
+                    <span className="sim-section-summary-pill">
+                      {draft.financingAmountCents !== null ? formatBRL(draft.financingAmountCents) : "GPM pendente"}
+                    </span>
+                  )}
+                  <button type="button" className="icon-button sim-section-collapse-btn" aria-expanded={!collapsedSections["02"]} aria-label="Alternar bloco 02" onClick={() => toggleSection("02")}>
+                    <ChevronDown size={16} className={collapsedSections["02"] ? "" : "rotate"} />
+                  </button>
+                </div>
+              </div>
+            {!collapsedSections["02"] && <>
             {gpmProgress && <div className="upload-progress"><div><span>{gpmProgress.detail}</span><strong>{Math.round(gpmProgress.progress * 100)}%</strong></div><div className="progress-track"><span style={{ width: `${Math.max(5, gpmProgress.progress * 100)}%` }} /></div></div>}
             {gpmError && <div className="flow-alert"><AlertCircle size={15} />{gpmError}</div>}
             {gpmNotice && <div className="field-note"><Info size={14} /><span>{gpmNotice}</span></div>}
@@ -755,10 +862,25 @@ export default function SimulatorPage({
             </section>}
             {calculation.financingCapped && <div className="flow-alert danger-alert"><AlertCircle size={15} /> O valor transcrito excede 80% do preço; o simulador usa até 80% no cálculo de recursos próprios. Revise o GPM ou a avaliação informada.</div>}
             {client?.oldestBuyerAge && <div className="field-note"><Info size={14} /><span>Comprador mais velho: {client.oldestBuyerAge} anos. Use o prazo efetivamente aceito na simulação, considerando as regras etárias da Caixa (a confirmar no GPM).</span></div>}
+            </>}
           </section>
 
-          <section className="panel sim-section">
-            <div className="sim-section-title"><span className="section-number">03</span><div><h2>Estruture o ato e as parcelas</h2><p>O sistema calcula uma proposta inicial. Você pode substituir cada valor e data.</p></div></div>
+          <section className={`panel sim-section ${collapsedSections["03"] ? "is-collapsed" : ""}`}>
+            <div className="sim-section-title">
+              <span className="section-number">03</span>
+              <div><h2>Estruture o ato e as parcelas</h2><p>O sistema calcula uma proposta inicial. Você pode substituir cada valor e data.</p></div>
+              <div className="sim-section-collapse-wrap">
+                {collapsedSections["03"] && (
+                  <span className="sim-section-summary-pill">
+                    Ato {formatBRL(draft.robustActCents ?? robustAct)}
+                  </span>
+                )}
+                <button type="button" className="icon-button sim-section-collapse-btn" aria-expanded={!collapsedSections["03"]} aria-label="Alternar bloco 03" onClick={() => toggleSection("03")}>
+                  <ChevronDown size={16} className={collapsedSections["03"] ? "" : "rotate"} />
+                </button>
+              </div>
+            </div>
+            {!collapsedSections["03"] && <>
             <div className="form-grid">
               <div className="form-field">
                 <MoneyField label="Ato robusto" value={draft.robustActCents ?? robustAct} onChange={(value) => update({ robustActCents: value })} hint={draft.robustActCents === null ? "Sugestão automática de planejamento, limitada ao ato disponível se informado." : "Valor ajustado manualmente."} />
@@ -798,11 +920,21 @@ export default function SimulatorPage({
               <div className="field-note span-2"><Info size={14} /><span>Premissa comercial informada: 2,5% de ato + até 17,5% parcelados com a Cury (até 20% no total da entrada). Não é condição garantida; confirme a campanha, prazo e forma de pagamento vigentes antes de apresentar.</span></div>
             </div>
             <div className="manual-controls"><button className="button button-quiet button-small" onClick={resetAuto}><RotateCcw size={14} /> Restaurar fluxo automático</button><span>O ajuste manual não altera a PRICE informada nem os dados originais da tabela.</span></div>
+            </>}
           </section>
 
-          <section className="panel sim-section direct-section">
-            <div className="sim-section-title"><span className="section-number">04</span><div><h2>Tabela Direta Cury</h2><p>Separada da Caixa; os percentuais incidem sobre o preço total.</p></div><label className="toggle-switch"><input type="checkbox" checked={draft.includeDirect} onChange={(e) => update({ includeDirect: e.target.checked })} /><span>{draft.includeDirect ? "Incluir" : "Desativada"}</span></label></div>
-            {draft.includeDirect && <>
+          <section className={`panel sim-section direct-section ${collapsedSections["04"] ? "is-collapsed" : ""}`}>
+            <div className="sim-section-title">
+              <span className="section-number">04</span>
+              <div><h2>Tabela Direta Cury</h2><p>Separada da Caixa; os percentuais incidem sobre o preço total.</p></div>
+              <div className="sim-section-collapse-wrap">
+                <label className="toggle-switch"><input type="checkbox" checked={draft.includeDirect} onChange={(e) => update({ includeDirect: e.target.checked })} /><span>{draft.includeDirect ? "Incluir" : "Desativada"}</span></label>
+                <button type="button" className="icon-button sim-section-collapse-btn" aria-expanded={!collapsedSections["04"]} aria-label="Alternar bloco 04" onClick={() => toggleSection("04")}>
+                  <ChevronDown size={16} className={collapsedSections["04"] ? "" : "rotate"} />
+                </button>
+              </div>
+            </div>
+            {draft.includeDirect && !collapsedSections["04"] && <>
               <div className="direct-split-band"><div className="form-field"><label className="form-field"><span>Pré-chaves</span><div className="unit-control percent-control"><input type="number" min="0" max="100" step="0.1" value={draft.directPrePercent} onChange={(e) => update({ directPrePercent: Number(e.target.value) })} /><span>% do preço</span></div></label><div className="preset-chips">{[50, 55, 60].map((pct) => <button key={pct} type="button" className={`preset-chip ${draft.directPrePercent === pct ? "accent" : ""}`} onClick={() => update({ directPrePercent: pct })}>{pct}%{pct === 55 ? " padrão" : ""}</button>)}</div></div><div className="split-divider"><ArrowRight size={16} /></div><div className="direct-post-value"><small>PÓS-CHAVES · DIRETO COM A CURY</small><strong>{formatNumber(calculation.directPostPercent, 1)}% <i>·</i> {formatBRL(calculation.directPostCents)}</strong><span>Montante; prazo/juros não presumidos.</span></div></div>
               {draft.directPrePercent !== 55 && <div className="flow-alert"><Info size={15} /> Percentual alterado manualmente: esta simulação não usa o padrão 55% pré / 45% pós. Confira as condições documentadas.</div>}
               <div className="form-grid direct-settings">
@@ -964,6 +1096,30 @@ export default function SimulatorPage({
                 </div>
               </details>
             )}
+
+            <details className="insight-details no-print">
+              <summary>
+                <span><ShieldCheck size={13} /> <strong>Checklist pré-proposta (uso interno)</strong></span>
+                <span className="insight-badge">{preSendDoneCount}/{PRE_PROPOSAL_CHECKLIST.length}</span>
+              </summary>
+              <div className="insight-details-body">
+                <div className="sim-checklist-compact">
+                  {PRE_PROPOSAL_CHECKLIST.map((item) => (
+                    <label key={item.id} className="check-field">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(preSendChecks[item.id])}
+                        onChange={(event) =>
+                          setPreSendChecks((current) => ({ ...current, [item.id]: event.target.checked }))
+                        }
+                      />
+                      <span>{item.label}</span>
+                    </label>
+                  ))}
+                </div>
+                <small className="small-note">Conferência exclusiva do corretor — não entra no PDF, Card PNG nem WhatsApp.</small>
+              </div>
+            </details>
 
             <div className="segmented-tabs no-print"><button className={view === "interno" ? "active" : ""} onClick={() => setView("interno")}><FileText size={14} /> Interno</button><button className={view === "whatsapp" ? "active" : ""} onClick={() => setView("whatsapp")}><MessageCircleIcon /> WhatsApp</button></div>
             {view === "interno" ? (

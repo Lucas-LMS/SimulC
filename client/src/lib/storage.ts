@@ -1,4 +1,15 @@
-import type { BrokerProfile, ClientProfile, ImportedDocument, SimulationRecord, WorkspaceData } from "./models";
+import type {
+  BrokerFaqItem,
+  BrokerProfile,
+  BrokerStandItem,
+  ClientProfile,
+  ImportedDocument,
+  MaterialCategory,
+  PrivateDriveLinks,
+  PrivateMaterialItem,
+  SimulationRecord,
+  WorkspaceData,
+} from "./models";
 import { initialPortfolio, type PortfolioUnit } from "../data/portfolio";
 
 const STORAGE_KEY = "cury-fluxo-workspace-v1";
@@ -41,6 +52,46 @@ const sanitizeBrokerProfile = (value: unknown): BrokerProfile | undefined => {
   };
 };
 
+const MATERIAL_CATEGORIES = new Set<MaterialCategory>(["books", "masterplans", "tabelas", "outros"]);
+
+const isValidMaterial = (value: unknown): value is PrivateMaterialItem =>
+  isRecord(value) &&
+  typeof value.id === "string" &&
+  typeof value.name === "string" &&
+  typeof value.storagePath === "string" &&
+  typeof value.projectKey === "string" &&
+  typeof value.category === "string" &&
+  MATERIAL_CATEGORIES.has(value.category as MaterialCategory);
+
+const sanitizeDriveLinks = (value: unknown): PrivateDriveLinks | undefined => {
+  if (!isRecord(value)) return undefined;
+  const clean = (entry: unknown) =>
+    typeof entry === "string" && /^https:\/\//i.test(entry.trim()) ? entry.trim() : undefined;
+  const booksUrl = clean(value.booksUrl);
+  const tabelasUrl = clean(value.tabelasUrl);
+  const masterplansUrl = clean(value.masterplansUrl);
+  if (!booksUrl && !tabelasUrl && !masterplansUrl) return undefined;
+  return {
+    ...(booksUrl ? { booksUrl } : {}),
+    ...(tabelasUrl ? { tabelasUrl } : {}),
+    ...(masterplansUrl ? { masterplansUrl } : {}),
+  };
+};
+
+const isValidStand = (value: unknown): value is BrokerStandItem =>
+  isRecord(value) &&
+  typeof value.id === "string" &&
+  typeof value.name === "string" &&
+  typeof value.region === "string" &&
+  typeof value.address === "string";
+
+const isValidFaq = (value: unknown): value is BrokerFaqItem =>
+  isRecord(value) &&
+  typeof value.id === "string" &&
+  typeof value.category === "string" &&
+  typeof value.question === "string" &&
+  typeof value.answer === "string";
+
 /** Valida e higieniza um objeto parcial de WorkspaceData, descartando itens corrompidos. */
 export const sanitizeWorkspace = (value: unknown): WorkspaceData => {
   if (!isRecord(value)) return emptyWorkspace();
@@ -49,12 +100,20 @@ export const sanitizeWorkspace = (value: unknown): WorkspaceData => {
   const simulations = Array.isArray(value.simulations) ? value.simulations.filter(isValidSimulation) : [];
   const documents = Array.isArray(value.documents) ? value.documents.filter(isValidDocument) : [];
   const brokerProfile = sanitizeBrokerProfile(value.brokerProfile);
+  const materials = Array.isArray(value.materials) ? value.materials.filter(isValidMaterial) : [];
+  const driveLinks = sanitizeDriveLinks(value.driveLinks);
+  const stands = Array.isArray(value.stands) ? value.stands.filter(isValidStand) : [];
+  const faq = Array.isArray(value.faq) ? value.faq.filter(isValidFaq) : undefined;
   return {
     clients,
     portfolio: rawPortfolio.length ? rawPortfolio : [...initialPortfolio],
     simulations,
     documents,
     ...(brokerProfile ? { brokerProfile } : {}),
+    ...(materials.length ? { materials } : {}),
+    ...(driveLinks ? { driveLinks } : {}),
+    ...(stands.length ? { stands } : {}),
+    ...(faq !== undefined ? { faq } : {}),
   };
 };
 

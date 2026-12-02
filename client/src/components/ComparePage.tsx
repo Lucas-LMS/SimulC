@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { ArrowRight, CalendarDays, Check, Copy, GitCompareArrows, Info, MapPin, Printer, Search } from "lucide-react";
 import type { SimulationRecord, WorkspaceData } from "../lib/models";
 import type { PortfolioUnit } from "../data/portfolio";
-import type { AppToast } from "../pages/Home";
+import type { AppToast, PageKey } from "../pages/Home";
 import { calculateSimulationEntry, type CalculatedSimulationEntry, type FlowScenario, type FullCalculation } from "../lib/calculator";
 import { generateComparisonWhatsAppMessage } from "../lib/whatsapp";
 import { formatBRL } from "../lib/money";
@@ -11,6 +11,7 @@ interface Props {
   workspace: WorkspaceData;
   onLoadSimulation: (simulation: SimulationRecord) => void;
   onNotify?: (toast: AppToast) => void;
+  onNavigate?: (page: PageKey) => void;
 }
 
 const shortMonthYearFormatter = new Intl.DateTimeFormat("pt-BR", { month: "short", year: "numeric" });
@@ -81,7 +82,7 @@ const flowText = (flow: FlowScenario | null | undefined) => {
 const normalize = (value: string) =>
   value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR");
 
-export default function ComparePage({ workspace, onLoadSimulation, onNotify }: Props) {
+export default function ComparePage({ workspace, onLoadSimulation, onNotify, onNavigate }: Props) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [clientFilter, setClientFilter] = useState("");
@@ -192,6 +193,11 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify }: P
           </span>
           <strong>Suas simulações salvas aparecem aqui.</strong>
           <p>Salve um cenário no Simular fluxo para montar sua primeira comparação.</p>
+          {onNavigate && (
+            <button type="button" className="button button-primary button-small" onClick={() => onNavigate("simulador")}>
+              Ir para Simular fluxo <ArrowRight size={14} />
+            </button>
+          )}
         </section>
       ) : (
         <>

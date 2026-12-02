@@ -19,6 +19,7 @@ import {
   SIMULATION_STATUS_META,
   SIMULATION_STATUS_ORDER,
 } from "../lib/insights";
+import { summarizeCatalogGovernance } from "../lib/catalogGovernance";
 import { formatBRL } from "../lib/money";
 
 interface Props {
@@ -60,6 +61,7 @@ export default function Dashboard({
     () => workspace.portfolio.filter((u) => u.active !== false).length,
     [workspace.portfolio],
   );
+  const catalogHealth = useMemo(() => summarizeCatalogGovernance(workspace.portfolio), [workspace.portfolio]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<SimulationStatus, number> = {
@@ -390,6 +392,21 @@ export default function Dashboard({
               Os empreendimentos e valores iniciais têm referência de nov/2026. Disponibilidade, tabela e cronograma
               precisam ser confirmados no espelho oficial.
             </p>
+            {catalogHealth.attentionCount > 0 && (
+              <div className="catalog-health-pills">
+                {catalogHealth.expiredCount > 0 && (
+                  <span className="governance-pill tone-danger">{catalogHealth.expiredCount} vencida(s)</span>
+                )}
+                {catalogHealth.expiringCount > 0 && (
+                  <span className="governance-pill tone-warning">{catalogHealth.expiringCount} vencendo</span>
+                )}
+                {catalogHealth.deliveryPendingCount > 0 && (
+                  <span className="governance-pill tone-warning">
+                    {catalogHealth.deliveryPendingCount} entrega(s) a confirmar
+                  </span>
+                )}
+              </div>
+            )}
             <button className="text-button" onClick={() => onNavigate("catalogo")}>
               Revisar catálogo <ArrowRight size={15} />
             </button>
