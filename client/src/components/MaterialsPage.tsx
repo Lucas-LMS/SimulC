@@ -255,7 +255,7 @@ export default function MaterialsPage({ workspace, setWorkspace, cloudUser, onNo
     try {
       if (item.storagePath.startsWith("local:")) {
         const localId = item.storagePath.slice("local:".length);
-        const blob = await getLocalMaterialBlob(localId);
+        const blob = await getLocalMaterialBlob(localId, item.mimeType, item.name);
         if (blob) {
           const url = URL.createObjectURL(blob);
           window.open(url, "_blank", "noopener,noreferrer");
@@ -618,8 +618,17 @@ export default function MaterialsPage({ workspace, setWorkspace, cloudUser, onNo
           <p>
             {materials.length
               ? "Nenhum material corresponde aos filtros selecionados."
-              : "Sua biblioteca privada ainda está vazia. Clique em 'Vincular pasta local' acima para indexar seus Books, Masterplans e Tabelas instantaneamente."}
+              : "Sua biblioteca privada ainda está vazia. Vincule sua pasta local para indexar Books, Masterplans e Tabelas instantaneamente."}
           </p>
+          {!materials.length && (
+            <button
+              type="button"
+              className="button button-primary button-small"
+              onClick={() => (supportsDirectoryPicker ? void linkLocalDirectory() : fileInputRef.current?.click())}
+            >
+              <FolderOpen size={14} /> {supportsDirectoryPicker ? "Vincular pasta local" : "Selecionar arquivos"}
+            </button>
+          )}
         </section>
       )}
     </div>

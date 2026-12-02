@@ -794,7 +794,7 @@ export default function Home() {
     (item: PrivateMaterialItem) => {
       if (item.storagePath.startsWith("local:")) {
         const localId = item.storagePath.slice("local:".length);
-        void getLocalMaterialBlob(localId)
+        void getLocalMaterialBlob(localId, item.mimeType, item.name)
           .then((blob) => {
             if (blob) {
               const url = URL.createObjectURL(blob);
@@ -998,6 +998,7 @@ export default function Home() {
                 setWorkspace={setWorkspace}
                 onSimulate={(propertyId) => startSimulation(activeClientId, propertyId)}
                 onOpenMaterial={openPrivateMaterial}
+                onNavigate={setPage}
                 onNotify={notify}
               />
             )}

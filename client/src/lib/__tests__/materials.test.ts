@@ -7,6 +7,9 @@ import {
   materialsForProject,
   sanitizeExternalDriveUrl,
 } from "../materials";
+import { inferMaterialMimeType } from "../fileStore";
+import { cleanNeighborhood, formatUnitCompactSubtitle, groupCatalogByProject } from "../catalogGroups";
+import { evaluateUnitGovernance } from "../catalogGovernance";
 import { sanitizeWorkspace } from "../storage";
 
 describe("materials (Camada 2 - Biblioteca Privada)", () => {
@@ -95,5 +98,23 @@ describe("materials (Camada 2 - Biblioteca Privada)", () => {
     });
     expect(sanitized.driveLinks).toEqual({ booksUrl: "https://drive.google.com/drive/folders/books" });
     expect(sanitized.materials).toHaveLength(1);
+  });
+
+  it("forces application/pdf MIME type when OS returns empty or octet-stream", () => {
+    expect(inferMaterialMimeType("11-26 - RECREIO - Americas 19.pdf", "")).toBe("application/pdf");
+    expect(inferMaterialMimeType("11-26 - RECREIO - Americas 19.pdf", "application/octet-stream")).toBe("application/pdf");
+    expect(inferMaterialMimeType("Data de entrega.jpg", "")).toBe("image/jpeg");
+    expect(inferMaterialMimeType("planta.png", "image/png")).toBe("image/png");
+  });
+
+  it("groups portfolio by project and removes duplicate parking/empty neighborhood noise", () => {
+    const govMap = new Map(initialPortfolio.map((u) => [u.id, evaluateUnitGovernance(u, "2026-12-01")]));
+    const groups = groupCatalogByProject(initialPortfolio, govMap);
+    expect(groups.length).toBeGreaterThan(20);
+    expect(groups.length).toBeLessThan(initialPortfolio.length);
+    expect(cleanNeighborhood("Não informado")).toBeNull();
+    expect(cleanNeighborhood("Recreio")).toBe("Recreio");
+    const sampleWithParking = initialPortfolio.find((u) => /c\/\s*vaga/i.test(u.typology) && u.parking === true)!;
+    expect(formatUnitCompactSubtitle(sampleWithParking)).not.toContain("c/ vaga");
   });
 });

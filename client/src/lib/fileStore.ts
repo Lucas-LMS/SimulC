@@ -149,7 +149,23 @@ export const saveLocalMaterialBatch = async (entries: Array<{ id: string; entry:
   }
 };
 
-export const getLocalMaterialBlob = async (id: string): Promise<Blob | null> => {
+export const inferMaterialMimeType = (fileName?: string, fallbackMime?: string): string => {
+  if (fallbackMime && fallbackMime !== "application/octet-stream" && fallbackMime !== "text/plain") {
+    return fallbackMime;
+  }
+  const lower = (fileName ?? "").toLowerCase();
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  return fallbackMime || "application/pdf";
+};
+
+export const getLocalMaterialBlob = async (
+  id: string,
+  expectedMimeType?: string,
+  fileName?: string,
+): Promise<Blob | null> => {
   const db = await openDB();
   try {
     const entry = await new Promise<StoredMaterialEntry | null>((resolve, reject) => {
@@ -158,8 +174,10 @@ export const getLocalMaterialBlob = async (id: string): Promise<Blob | null> => 
       request.onerror = () => reject(request.error ?? new Error("Não foi possível acessar o material local."));
     });
     if (!entry) return null;
-    if (entry instanceof Blob) return entry;
-    if (typeof entry.getFile === "function") {
+    let rawBlob: Blob | null = null;
+    if (entry instanceof Blob) {
+      rawBlob = entry;
+    } else if (typeof entry.getFile === "function") {
       const perm = entry.queryPermission ? await entry.queryPermission({ mode: "read" }) : "granted";
       if (perm !== "granted" && entry.requestPermission) {
         const nextPerm = await entry.requestPermission({ mode: "read" });
@@ -167,9 +185,12 @@ export const getLocalMaterialBlob = async (id: string): Promise<Blob | null> => 
           throw new Error("Permissão de leitura da pasta local não foi concedida neste navegador.");
         }
       }
-      return entry.getFile();
+      rawBlob = await entry.getFile();
     }
-    return null;
+    if (!rawBlob) return null;
+    const effectiveMime = inferMaterialMimeType(fileName, rawBlob.type || expectedMimeType);
+    if (rawBlob.type === effectiveMime) return rawBlob;
+    return new Blob([rawBlob], { type: effectiveMime });
   } finally {
     db.close();
   }

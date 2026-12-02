@@ -1,9 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Check, Edit3, Eye, EyeOff, FileText, LayoutGrid, List, MapPin, Plus, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  Building2,
+  CalendarDays,
+  Check,
+  Edit3,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+  Layers,
+  LayoutGrid,
+  List,
+  MapPin,
+  Plus,
+  RotateCcw,
+  Search,
+  X,
+} from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { PrivateMaterialItem, WorkspaceData } from "../lib/models";
 import type { DeliveryConfirmationStatus, PortfolioUnit, UnitAppraisalCents } from "../data/portfolio";
-import type { AppToast } from "../pages/Home";
+import type { AppToast, PageKey } from "../pages/Home";
 import { formatBRL, formatNumber } from "../lib/money";
 import { minimumActForPrice } from "../lib/calculator";
 import { compareTableDates } from "../lib/catalogVersion";
@@ -13,6 +33,12 @@ import {
   formatShortIsoDate,
   summarizeCatalogGovernance,
 } from "../lib/catalogGovernance";
+import {
+  cleanNeighborhood,
+  formatUnitCompactSubtitle,
+  groupCatalogByProject,
+  type ProjectShowcaseGroup,
+} from "../lib/catalogGroups";
 import { materialsForProject, MATERIAL_CATEGORY_META } from "../lib/materials";
 import { createId } from "../lib/storage";
 import {
@@ -32,7 +58,7 @@ const MONTH_NAMES = Array.from({ length: 12 }, (_, i) =>
   new Intl.DateTimeFormat("pt-BR", { month: "long" }).format(new Date(2026, i, 1)),
 );
 
-const newUnit = (): PortfolioUnit => ({
+const newUnit = (preset?: Partial<PortfolioUnit>): PortfolioUnit => ({
   id: createId("unit"),
   project: "",
   neighborhood: "",
@@ -44,7 +70,9 @@ const newUnit = (): PortfolioUnit => ({
   sourceDate: new Date().toISOString().slice(0, 10),
   active: true,
   internalNote: "Cadastro manual — confirme no espelho vigente.",
+  ...preset,
 });
+
 const unitPrice = (unit: PortfolioUnit) => unit.priceCents ?? unit.priceLowCents ?? null;
 const priceLabel = (unit: PortfolioUnit) =>
   unit.priceCents !== undefined
@@ -52,41 +80,57 @@ const priceLabel = (unit: PortfolioUnit) =>
     : unit.priceLowCents !== undefined && unit.priceHighCents !== undefined
       ? `${formatBRL(unit.priceLowCents)} – ${formatBRL(unit.priceHighCents)}`
       : "Preço a informar";
+
 const deliveryLabel = (unit: PortfolioUnit) => {
   if (!unit.deliveryMonth || !unit.deliveryYear) return unit.deliveryText;
   const date = `${String(unit.deliveryMonth).padStart(2, "0")}/${unit.deliveryYear}`;
   const origin =
     unit.deliveryDateSource === "simulation"
-      ? " · informado no simulador; confirmar"
+      ? " · premissa"
       : unit.deliveryDateSource === "manual"
-        ? " · informado manualmente; confirmar"
+        ? " · manual"
         : "";
-  const original = unit.deliveryDateSource && unit.deliveryText ? ` · texto original: ${unit.deliveryText}` : "";
-  return `${date}${origin}${original}`;
+  return `${date}${origin}`;
+};
+
+const regionToneClass = (region: CatalogRegion): string => {
+  if (region === "Porto Maravilha/Centro") return "region-porto";
+  if (region === "Niterói") return "region-niteroi";
+  if (region === "Zona Sudoeste" || region === "Zona Oeste") return "region-oeste";
+  return "region-norte";
 };
 
 type SortKey = "project" | "price-asc" | "price-desc" | "delivery";
 type ValidityFilter = "all" | "valid" | "attention" | "expired" | "unverified";
-type CatalogViewMode = "cards" | "list";
+type CatalogViewMode = "projects" | "cards" | "list";
 
 interface Props {
   workspace: WorkspaceData;
   setWorkspace: Dispatch<SetStateAction<WorkspaceData>>;
   onSimulate: (propertyId: string) => void;
   onOpenMaterial?: (item: PrivateMaterialItem) => void;
+  onNavigate?: (page: PageKey) => void;
   onNotify?: (toast: AppToast) => void;
 }
 
-export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpenMaterial, onNotify }: Props) {
+export default function CatalogPage({
+  workspace,
+  setWorkspace,
+  onSimulate,
+  onOpenMaterial,
+  onNavigate,
+  onNotify,
+}: Props) {
   const [search, setSearch] = useState("");
   const [region, setRegion] = useState<CatalogRegion | "">("");
   const [projectFilter, setProjectFilter] = useState("");
   const [yearFilter, setYearFilter] = useState<number | typeof NO_DELIVERY_YEAR | "">("");
   const [typologyFilter, setTypologyFilter] = useState<TypologyClass | "">("");
   const [validityFilter, setValidityFilter] = useState<ValidityFilter>("all");
-  const [viewMode, setViewMode] = useState<CatalogViewMode>("cards");
+  const [viewMode, setViewMode] = useState<CatalogViewMode>("projects");
   const [sortBy, setSortBy] = useState<SortKey>("project");
   const [editing, setEditing] = useState<PortfolioUnit | null>(null);
+  const [selectedProjectName, setSelectedProjectName] = useState<string | null>(null);
   const [showInactive, setShowInactive] = useState(false);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const editorRef = useRef<HTMLDivElement>(null);
@@ -96,6 +140,20 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
       editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }, [editing]);
+
+  useEffect(() => {
+    if (!selectedProjectName) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelectedProjectName(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [selectedProjectName]);
 
   const hasActiveFilters = Boolean(
     search || region || projectFilter || yearFilter || typologyFilter || validityFilter !== "all" || showInactive,
@@ -153,7 +211,45 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
         }
         return a.project.localeCompare(b.project, "pt-BR") || (unitPrice(a) ?? Infinity) - (unitPrice(b) ?? Infinity);
       });
-  }, [workspace.portfolio, search, projectFilter, yearFilter, typologyFilter, region, validityFilter, showInactive, sortBy, governanceById]);
+  }, [
+    workspace.portfolio,
+    search,
+    projectFilter,
+    yearFilter,
+    typologyFilter,
+    region,
+    validityFilter,
+    showInactive,
+    sortBy,
+    governanceById,
+  ]);
+
+  const projectGroups = useMemo(() => {
+    const groups = groupCatalogByProject(catalog, governanceById);
+    return groups.sort((a, b) => {
+      if (sortBy === "price-asc") {
+        return (a.minPriceCents ?? Infinity) - (b.minPriceCents ?? Infinity) || a.project.localeCompare(b.project, "pt-BR");
+      }
+      if (sortBy === "price-desc") {
+        return (b.minPriceCents ?? -1) - (a.minPriceCents ?? -1) || a.project.localeCompare(b.project, "pt-BR");
+      }
+      if (sortBy === "delivery") {
+        const ma = a.isDelivered ? -1 : a.monthsUntilDelivery ?? 9999;
+        const mb = b.isDelivered ? -1 : b.monthsUntilDelivery ?? 9999;
+        return ma - mb || a.project.localeCompare(b.project, "pt-BR");
+      }
+      return a.project.localeCompare(b.project, "pt-BR");
+    });
+  }, [catalog, governanceById, sortBy]);
+
+  const selectedProjectGroup = useMemo<ProjectShowcaseGroup | null>(() => {
+    if (!selectedProjectName) return null;
+    const allUnitsForProject = workspace.portfolio.filter(
+      (unit) => unit.project.trim() === selectedProjectName && (showInactive || unit.active !== false),
+    );
+    if (!allUnitsForProject.length) return null;
+    return groupCatalogByProject(allUnitsForProject, governanceById)[0] ?? null;
+  }, [selectedProjectName, workspace.portfolio, showInactive, governanceById]);
 
   const deliveryYearOptions = useMemo(() => presentDeliveryYears(workspace.portfolio), [workspace.portfolio]);
   const typologyOptions = useMemo(() => presentTypologyClasses(workspace.portfolio), [workspace.portfolio]);
@@ -268,27 +364,32 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
     <div className="page-stack catalog-page">
       <div className="page-heading page-heading-row">
         <div>
-          <div className="eyebrow">UNIDADES E TABELAS</div>
-          <h1>Catálogo de empreendimentos</h1>
+          <div className="eyebrow">PORTFÓLIO E MATERIAIS DE APOIO</div>
+          <h1>Empreendimentos</h1>
           <p>
-            Pesquise ou atualize as unidades. Você pode cadastrar manualmente sem importar arquivo; a referência
-            inicial não veio de consulta ao vivo.
+            Explore por empreendimento, consulte tipologias e abra suas Tabelas, Masterplans e Books privados direto na
+            ficha.
           </p>
         </div>
-        <button className="button button-primary" onClick={() => setEditing(newUnit())}>
-          <Plus size={16} /> Cadastrar unidade manualmente
-        </button>
+        <div className="catalog-heading-actions">
+          {onNavigate && (
+            <button type="button" className="button button-quiet" onClick={() => onNavigate("biblioteca")}>
+              <FolderOpen size={15} /> Biblioteca ({workspace.materials?.length ?? 0})
+            </button>
+          )}
+          <button type="button" className="button button-primary" onClick={() => setEditing(newUnit())}>
+            <Plus size={16} /> Nova unidade
+          </button>
+        </div>
       </div>
+
       <div className="catalog-caveat">
         <span className="caveat-stamp">NOV/26</span>
         <div className="catalog-caveat-copy">
-          <strong>Base de referência — confirme antes de apresentar.</strong>
-          <p>
-            Valores, campanhas e entregas são referência de nov/2026. Verifique a unidade, o espelho vigente e o
-            cronograma oficial; disponibilidade não é consultada pelo site.
-          </p>
+          <strong>Base referencial (nov/2026) — confirme no espelho oficial antes de apresentar.</strong>
           <div className="catalog-health-pills">
-            <span className="governance-pill tone-neutral">{governanceSummary.activeCount} ativas</span>
+            <span className="governance-pill tone-neutral">{projectGroups.length} empreendimentos</span>
+            <span className="governance-pill tone-neutral">{governanceSummary.activeCount} unidades ativas</span>
             {governanceSummary.validCount > 0 && (
               <span className="governance-pill tone-ok">{governanceSummary.validCount} vigente(s)</span>
             )}
@@ -306,134 +407,152 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
           </div>
         </div>
       </div>
-      <div className="catalog-toolbar panel">
-        <div className="search-field catalog-search">
-          <Search size={16} />
-          <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Empreendimento, bairro ou planta"
-            aria-label="Buscar no catálogo"
-          />
-        </div>
-        <label className="filter-select">
-          <SlidersHorizontal size={15} />
-          <select
-            aria-label="Filtrar por empreendimento"
-            value={projectFilter}
-            onChange={(event) => setProjectFilter(event.target.value)}
-          >
-            <option value="">Todos os empreendimentos</option>
-            {[...new Set(workspace.portfolio.map((unit) => unit.project))]
-              .sort((a, b) => a.localeCompare(b, "pt-BR"))
-              .map((value) => (
+
+      <section className="panel catalog-filter-hub" aria-label="Filtros do catálogo">
+        <div className="catalog-filter-top">
+          <div className="search-field catalog-search">
+            <Search size={16} />
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Buscar empreendimento, bairro ou tipologia…"
+              aria-label="Buscar no catálogo"
+            />
+          </div>
+          <div className="catalog-selects-row">
+            <select
+              className="catalog-select-box"
+              aria-label="Filtrar por ano de entrega"
+              value={yearFilter}
+              onChange={(event) =>
+                setYearFilter(
+                  event.target.value === NO_DELIVERY_YEAR
+                    ? NO_DELIVERY_YEAR
+                    : event.target.value
+                      ? Number(event.target.value)
+                      : "",
+                )
+              }
+            >
+              <option value="">Entrega: todos os anos</option>
+              {deliveryYearOptions.map((value) => (
                 <option key={value} value={value}>
-                  {value}
+                  {value === NO_DELIVERY_YEAR ? "Sem ano fechado" : value}
                 </option>
               ))}
-          </select>
-        </label>
-        <label className="filter-select">
-          <select
-            aria-label="Filtrar por ano de entrega"
-            value={yearFilter}
-            onChange={(event) =>
-              setYearFilter(
-                event.target.value === NO_DELIVERY_YEAR
-                  ? NO_DELIVERY_YEAR
-                  : event.target.value
-                    ? Number(event.target.value)
-                    : "",
-              )
-            }
-          >
-            <option value="">Todos os anos</option>
-            {deliveryYearOptions.map((value) => (
-              <option key={value} value={value}>
-                {value === NO_DELIVERY_YEAR ? "Sem ano" : value}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="filter-select">
-          <select
-            aria-label="Filtrar por tipologia"
-            value={typologyFilter}
-            onChange={(event) => setTypologyFilter(event.target.value as TypologyClass | "")}
-          >
-            <option value="">Todas as tipologias</option>
-            {typologyOptions.map((value) => (
-              <option key={value}>{value}</option>
-            ))}
-          </select>
-        </label>
-        <label className="filter-select">
-          <select
-            aria-label="Filtrar por região"
-            value={region}
-            onChange={(event) => setRegion(event.target.value as CatalogRegion | "")}
-          >
-            <option value="">Todas as regiões</option>
+            </select>
+            <select
+              className="catalog-select-box"
+              aria-label="Filtrar por validade e conferência"
+              value={validityFilter}
+              onChange={(event) => setValidityFilter(event.target.value as ValidityFilter)}
+            >
+              <option value="all">Validade: todas</option>
+              <option value="attention">Atenção / a confirmar</option>
+              <option value="valid">Vigentes</option>
+              <option value="expired">Vencidas</option>
+              <option value="unverified">Sem validade</option>
+            </select>
+            <select
+              className="catalog-select-box"
+              aria-label="Ordenar unidades"
+              value={sortBy}
+              onChange={(event) => setSortBy(event.target.value as SortKey)}
+            >
+              <option value="project">Ordenar: A–Z</option>
+              <option value="price-asc">Menor preço</option>
+              <option value="price-desc">Maior preço</option>
+              <option value="delivery">Entrega mais próxima</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="catalog-chips-stack">
+          <div className="catalog-chip-row" role="group" aria-label="Filtrar por região">
+            <button
+              type="button"
+              className={`catalog-filter-chip ${region === "" ? "active" : ""}`}
+              onClick={() => setRegion("")}
+            >
+              Todas as regiões
+            </button>
             {CATALOG_REGIONS.map((value) => (
-              <option key={value}>{value}</option>
+              <button
+                key={value}
+                type="button"
+                className={`catalog-filter-chip ${region === value ? "active" : ""}`}
+                onClick={() => setRegion(region === value ? "" : value)}
+              >
+                {value}
+              </button>
             ))}
-          </select>
-        </label>
-        <label className="filter-select">
-          <select
-            aria-label="Filtrar por validade e conferência"
-            value={validityFilter}
-            onChange={(event) => setValidityFilter(event.target.value as ValidityFilter)}
-          >
-            <option value="all">Validade: todas</option>
-            <option value="attention">Atenção / a confirmar</option>
-            <option value="valid">Vigentes</option>
-            <option value="expired">Vencidas</option>
-            <option value="unverified">Sem validade</option>
-          </select>
-        </label>
-        <label className="filter-select">
-          <select aria-label="Ordenar unidades" value={sortBy} onChange={(event) => setSortBy(event.target.value as SortKey)}>
-            <option value="project">Ordenar: A–Z</option>
-            <option value="price-asc">Menor preço</option>
-            <option value="price-desc">Maior preço</option>
-            <option value="delivery">Entrega mais próxima</option>
-          </select>
-        </label>
-        <label className="check-field compact-check">
-          <input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />
-          <span>Inativas</span>
-        </label>
-        {hasActiveFilters && (
-          <button type="button" className="text-button" onClick={clearFilters}>
-            <RotateCcw size={13} /> Limpar
-          </button>
-        )}
-        <div className="catalog-toolbar-meta">
-          <span className="result-count">{catalog.length} unidades</span>
-          <span className="compare-count">{compared.length}/5 comparar</span>
+          </div>
+
+          <div className="catalog-chip-row" role="group" aria-label="Filtrar por tipologia">
+            <button
+              type="button"
+              className={`catalog-filter-chip subtle ${typologyFilter === "" ? "active" : ""}`}
+              onClick={() => setTypologyFilter("")}
+            >
+              Todas as plantas
+            </button>
+            {typologyOptions.map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={`catalog-filter-chip subtle ${typologyFilter === value ? "active" : ""}`}
+                onClick={() => setTypologyFilter(typologyFilter === value ? "" : value)}
+              >
+                {value}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="catalog-filter-footer">
+          <div className="catalog-filter-footer-left">
+            <span className="result-count">
+              <strong>{projectGroups.length}</strong> empreendimento(s) · <strong>{catalog.length}</strong> unidade(s)
+            </span>
+            <span className="compare-count">{compared.length}/5 comparar</span>
+            <label className="check-field compact-check">
+              <input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />
+              <span>Mostrar inativas</span>
+            </label>
+            {hasActiveFilters && (
+              <button type="button" className="text-button" onClick={clearFilters}>
+                <RotateCcw size={13} /> Limpar filtros
+              </button>
+            )}
+          </div>
           <div className="catalog-view-toggle" role="group" aria-label="Modo de visualização do catálogo">
+            <button
+              type="button"
+              className={`view-toggle-btn ${viewMode === "projects" ? "active" : ""}`}
+              aria-pressed={viewMode === "projects"}
+              onClick={() => setViewMode("projects")}
+            >
+              <Building2 size={14} /> Empreendimentos
+            </button>
             <button
               type="button"
               className={`view-toggle-btn ${viewMode === "cards" ? "active" : ""}`}
               aria-pressed={viewMode === "cards"}
               onClick={() => setViewMode("cards")}
-              title="Visualização em cards"
             >
-              <LayoutGrid size={14} /> Cards
+              <LayoutGrid size={14} /> Unidades
             </button>
             <button
               type="button"
               className={`view-toggle-btn ${viewMode === "list" ? "active" : ""}`}
               aria-pressed={viewMode === "list"}
               onClick={() => setViewMode("list")}
-              title="Visualização em lista tabular"
             >
               <List size={14} /> Lista
             </button>
           </div>
         </div>
-      </div>
+      </section>
 
       {compared.length > 0 && (
         <section className="panel compare-panel">
@@ -458,7 +577,6 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
                   <th>Preço de referência</th>
                   <th>Ato mínimo · 2,5%</th>
                   <th>Entrega</th>
-                  <th>PRICE / pós-chaves</th>
                   <th></th>
                 </tr>
               </thead>
@@ -471,34 +589,18 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
                     </td>
                     <td>
                       {classifyRegion(unit)}
-                      <small>{unit.neighborhood || "Bairro não informado"}</small>
+                      {cleanNeighborhood(unit.neighborhood) && <small>{cleanNeighborhood(unit.neighborhood)}</small>}
                     </td>
                     <td>
                       {unit.parking === true ? "Com vaga" : unit.parking === false ? "Sem vaga" : "A confirmar"}
-                      <small>{unit.areaText || (unit.areaM2 ? `${formatNumber(unit.areaM2, 0)} m²` : "Área não informada")}</small>
+                      <small>{unit.areaText || (unit.areaM2 ? `${formatNumber(unit.areaM2, 0)} m²` : "—")}</small>
                     </td>
                     <td>
                       {priceLabel(unit)}
-                      <small>{unit.sourceDate} · confirmar vigente</small>
+                      <small>{formatShortIsoDate(unit.sourceDate)}</small>
                     </td>
                     <td>{unitPrice(unit) !== null ? formatBRL(minimumActForPrice(unitPrice(unit)!)) : "A informar"}</td>
-                    <td>
-                      {unit.deliveryMonth && unit.deliveryYear
-                        ? `${String(unit.deliveryMonth).padStart(2, "0")}/${unit.deliveryYear}`
-                        : unit.deliveryText}
-                      <small>
-                        {unit.deliveryDateSource === "simulation"
-                          ? "Informada no simulador; confirmar"
-                          : unit.deliveryDateSource === "manual"
-                            ? "Informada manualmente; confirmar"
-                            : unit.deliveryMonth
-                              ? "Referência; confirmar"
-                              : "[A CONFIRMAR]"}
-                      </small>
-                    </td>
-                    <td>
-                      Requer PRICE/GPM por unidade<small>Pós-chaves sem condição presumida</small>
-                    </td>
+                    <td>{deliveryLabel(unit)}</td>
                     <td>
                       <button className="button button-quiet button-small" onClick={() => onSimulate(unit.id)}>
                         Simular
@@ -517,17 +619,169 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
               </tbody>
             </table>
           </div>
-          <p className="small-note">
-            Comparação de cadastro e preço. Financiamento, mensais, anuais e pós-chaves só são calculados com
-            condições informadas para cada unidade.
-          </p>
         </section>
       )}
 
       <div className={`catalog-layout ${editing ? "has-editor" : ""}`}>
-        <section className="catalog-list" aria-label="Unidades cadastradas">
+        <section className="catalog-list" aria-label="Empreendimentos e unidades">
           {catalog.length ? (
-            viewMode === "list" ? (
+            viewMode === "projects" ? (
+              <div className="project-showcase-grid">
+                {projectGroups.map((group) => {
+                  const projectMaterials = onOpenMaterial ? materialsForProject(workspace.materials, group.project) : [];
+                  const tabelaMat = projectMaterials.find((m) => m.category === "tabelas");
+                  const masterplanMat = projectMaterials.find((m) => m.category === "masterplans");
+                  const bookMat = projectMaterials.find((m) => m.category === "books");
+                  const leadUnit = group.units.find((u) => u.active !== false) ?? group.units[0];
+
+                  return (
+                    <article
+                      key={group.project}
+                      className={`project-showcase-card panel ${group.hasInactiveOnly ? "inactive" : ""}`}
+                    >
+                      <div className={`project-card-banner ${regionToneClass(group.region)}`}>
+                        <div className="project-banner-top">
+                          <span className="project-region-pill">{group.region}</span>
+                          <span className={`project-delivery-pill ${group.isDelivered ? "delivered" : ""}`}>
+                            <CalendarDays size={11} />
+                            {group.deliveryShort}
+                            {group.monthsUntilDelivery !== null && !group.isDelivered
+                              ? ` · ~${group.monthsUntilDelivery}m`
+                              : ""}
+                          </span>
+                        </div>
+                        <div className="project-banner-title">
+                          <h3>{group.project}</h3>
+                          <p>
+                            {group.neighborhood ? (
+                              <>
+                                <MapPin size={12} /> {group.neighborhood}
+                                {group.areaSummary ? ` · ${group.areaSummary}` : ""}
+                              </>
+                            ) : (
+                              group.areaSummary || `${group.units.length} opção(ões)`
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="project-card-body">
+                        <div className="project-price-strip">
+                          <div>
+                            <small>A PARTIR DE</small>
+                            <strong>
+                              {group.minPriceCents !== null ? formatBRL(group.minPriceCents) : "A informar"}
+                            </strong>
+                          </div>
+                          <div className="project-price-right">
+                            {group.minPriceCents !== null && (
+                              <span>Ato mín. {formatBRL(minimumActForPrice(group.minPriceCents))}</span>
+                            )}
+                            <small>
+                              {group.units.length} {group.units.length === 1 ? "opção" : "opções"}
+                            </small>
+                          </div>
+                        </div>
+
+                        {(group.validityBadge || group.deliveryNeedsConfirmation) && (
+                          <div className="project-attention-row">
+                            {group.validityBadge && (
+                              <span className={`governance-pill tone-${group.validityTone}`}>{group.validityBadge}</span>
+                            )}
+                            {group.deliveryNeedsConfirmation && (
+                              <span className="governance-pill tone-warning">Entrega a confirmar</span>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="project-mini-table" aria-label={`Tipologias de ${group.project}`}>
+                          {group.units.slice(0, 3).map((u) => {
+                            const sub = formatUnitCompactSubtitle(u);
+                            return (
+                              <button
+                                key={u.id}
+                                type="button"
+                                className="project-mini-row"
+                                title="Clique para simular esta tipologia"
+                                onClick={() => onSimulate(u.id)}
+                              >
+                                <span className="project-mini-label">
+                                  <strong>{u.typology}</strong>
+                                  {sub && <small>{sub}</small>}
+                                </span>
+                                <span className="project-mini-price">{priceLabel(u)}</span>
+                              </button>
+                            );
+                          })}
+                          {group.units.length > 3 && (
+                            <button
+                              type="button"
+                              className="project-mini-more"
+                              onClick={() => setSelectedProjectName(group.project)}
+                            >
+                              + {group.units.length - 3} outra(s) opção(ões) neste empreendimento
+                            </button>
+                          )}
+                        </div>
+
+                        {projectMaterials.length > 0 && onOpenMaterial && (
+                          <div className="project-materials-strip">
+                            {tabelaMat && (
+                              <button
+                                type="button"
+                                className="material-chip-btn"
+                                title={`Abrir tabela: ${tabelaMat.name}`}
+                                onClick={() => onOpenMaterial(tabelaMat)}
+                              >
+                                <FileSpreadsheet size={12} /> Tabela
+                              </button>
+                            )}
+                            {masterplanMat && (
+                              <button
+                                type="button"
+                                className="material-chip-btn"
+                                title={`Abrir masterplan: ${masterplanMat.name}`}
+                                onClick={() => onOpenMaterial(masterplanMat)}
+                              >
+                                <Layers size={12} /> Masterplan
+                              </button>
+                            )}
+                            {bookMat && (
+                              <button
+                                type="button"
+                                className="material-chip-btn"
+                                title={`Abrir book: ${bookMat.name}`}
+                                onClick={() => onOpenMaterial(bookMat)}
+                              >
+                                <BookOpen size={12} /> Book
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="project-card-footer">
+                        <button
+                          type="button"
+                          className="button button-quiet button-small"
+                          onClick={() => setSelectedProjectName(group.project)}
+                        >
+                          Ver ficha ({group.units.length})
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-primary button-small"
+                          disabled={leadUnit.active === false}
+                          onClick={() => onSimulate(leadUnit.id)}
+                        >
+                          Simular <ArrowRight size={13} />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : viewMode === "list" ? (
               <div className="panel catalog-table-panel">
                 <div className="compare-table-wrap">
                   <table className="compare-table catalog-list-table">
@@ -537,33 +791,33 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
                         <th>Região · bairro</th>
                         <th>Entrega</th>
                         <th>Preço de referência</th>
-                        <th>Origem e validade</th>
+                        <th>Status</th>
                         <th>Ações</th>
                       </tr>
                     </thead>
                     <tbody>
                       {catalog.map((unit) => {
                         const gov = governanceById.get(unit.id) ?? evaluateUnitGovernance(unit);
+                        const neighborhood = cleanNeighborhood(unit.neighborhood);
+                        const sub = formatUnitCompactSubtitle(unit);
                         return (
                           <tr key={unit.id} className={unit.active === false ? "inactive-row" : ""}>
                             <td>
                               <strong>{unit.project}</strong>
                               <small>
                                 {unit.typology}
-                                {unit.areaText ? ` · ${unit.areaText}` : unit.areaM2 ? ` · ${unit.areaM2} m²` : ""}
-                                {unit.parking === true ? " · c/ vaga" : unit.parking === false ? " · s/ vaga" : ""}
+                                {sub ? ` · ${sub}` : ""}
                               </small>
                             </td>
                             <td>
                               {classifyRegion(unit)}
-                              <small>{unit.neighborhood || "Bairro não informado"}</small>
+                              {neighborhood && <small>{neighborhood}</small>}
                             </td>
                             <td>
                               {deliveryLabel(unit)}
-                              {gov.monthsUntilDelivery !== null && (
+                              {gov.monthsUntilDelivery !== null && !gov.isDelivered && (
                                 <small>~{gov.monthsUntilDelivery} {gov.monthsUntilDelivery === 1 ? "mês" : "meses"}</small>
                               )}
-                              {gov.deliveryNeedsConfirmation && <small className="tone-warning-text">Confirmar no espelho</small>}
                             </td>
                             <td>
                               <strong>{priceLabel(unit)}</strong>
@@ -571,13 +825,17 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
                             </td>
                             <td>
                               <div className="catalog-table-badges">
-                                <span className={`governance-pill tone-${gov.validityTone}`}>{gov.validityLabel}</span>
+                                {gov.validity !== "unverified" && (
+                                  <span className={`governance-pill tone-${gov.validityTone}`}>{gov.validityLabel}</span>
+                                )}
+                                {gov.deliveryNeedsConfirmation && (
+                                  <span className="governance-pill tone-warning">Confirmar entrega</span>
+                                )}
                                 {unit.active === false && <span className="source-pill inactive-pill">INATIVA</span>}
+                                {gov.validity === "unverified" && !gov.deliveryNeedsConfirmation && unit.active !== false && (
+                                  <small>{formatShortIsoDate(unit.sourceDate)}</small>
+                                )}
                               </div>
-                              <small>
-                                {unit.tableType || unit.source} · {formatShortIsoDate(unit.sourceDate)}
-                                {unit.lastVerifiedAt ? ` · conf. ${formatShortIsoDate(unit.lastVerifiedAt)}` : ""}
-                              </small>
                             </td>
                             <td>
                               <div className="catalog-table-actions">
@@ -620,49 +878,40 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
               catalog.map((unit) => {
                 const gov = governanceById.get(unit.id) ?? evaluateUnitGovernance(unit);
                 const unitMaterials = onOpenMaterial ? materialsForProject(workspace.materials, unit.project) : [];
+                const neighborhood = cleanNeighborhood(unit.neighborhood);
+                const sub = formatUnitCompactSubtitle(unit);
                 return (
                   <article className={`catalog-card panel ${unit.active === false ? "inactive" : ""}`} key={unit.id}>
                     <div className="catalog-card-main">
                       <div className="catalog-project-line">
                         <span className="catalog-region-dot" />
                         <span>{classifyRegion(unit)}</span>
-                        <span className="source-pill">
-                          {unit.source.startsWith("Prompt")
-                            ? "BASE NOV/26"
-                            : unit.source.toLocaleLowerCase("pt-BR").includes("manual")
-                              ? "MANUAL"
-                              : "ARQUIVO"}
-                        </span>
-                        <span className={`governance-pill tone-${gov.validityTone}`}>{gov.validityLabel}</span>
+                        {neighborhood && <span>· {neighborhood}</span>}
+                        {gov.validity !== "unverified" && (
+                          <span className={`governance-pill tone-${gov.validityTone}`}>{gov.validityLabel}</span>
+                        )}
                         {gov.deliveryNeedsConfirmation && (
                           <span className="governance-pill tone-warning">ENTREGA A CONFIRMAR</span>
                         )}
                         {unit.active === false && <span className="source-pill inactive-pill">INATIVA</span>}
                       </div>
                       <h3>{unit.project}</h3>
-                      <div className="catalog-unit-line">
-                        {unit.typology}
-                        {unit.areaText ? ` · ${unit.areaText}` : unit.areaM2 ? ` · ${unit.areaM2} m²` : ""}
+                      <div className="catalog-unit-line catalog-unit-highlight">
+                        <strong>{unit.typology}</strong>
+                        {sub ? ` · ${sub}` : ""}
                       </div>
                       <div className="catalog-meta">
                         <span>
-                          <MapPin size={13} />
-                          {unit.neighborhood || "Bairro não informado"}
-                        </span>
-                        <span>
+                          <CalendarDays size={13} />
                           {deliveryLabel(unit)}
-                          {gov.monthsUntilDelivery !== null
+                          {gov.monthsUntilDelivery !== null && !gov.isDelivered
                             ? ` (~${gov.monthsUntilDelivery} ${gov.monthsUntilDelivery === 1 ? "mês" : "meses"})`
                             : ""}
                         </span>
-                        <span>{unit.parking === true ? "Com vaga" : unit.parking === false ? "Sem vaga" : "Vaga a confirmar"}</span>
+                        <span className="catalog-meta-muted">
+                          {unit.tableType || unit.source} · {formatShortIsoDate(unit.sourceDate)}
+                        </span>
                       </div>
-                      <p className="catalog-note">
-                        Fonte: {unit.tableType ? `${unit.tableType} (${unit.source})` : unit.source} · Tabela:{" "}
-                        {formatShortIsoDate(unit.sourceDate)}
-                        {unit.lastVerifiedAt ? ` · Conferido: ${formatShortIsoDate(unit.lastVerifiedAt)}` : ""}
-                        {unit.versionGroupId ? " · versão vinculada" : ""}
-                      </p>
                       {gov.appraisalEntries.length > 0 && (
                         <p className="catalog-note">Avaliação ref.: {formatAppraisalSummary(gov)}</p>
                       )}
@@ -681,10 +930,8 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
                           ))}
                         </div>
                       )}
-                      {unit.internalNote && <p className="catalog-note">{unit.internalNote}</p>}
                     </div>
                     <div className="catalog-price-block">
-                      <small>PREÇO DE REFERÊNCIA</small>
                       <strong>{priceLabel(unit)}</strong>
                       <span>
                         {unitPrice(unit) !== null
@@ -705,7 +952,7 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
                           <Edit3 size={15} />
                         </button>
                         <button
-                          className="button button-quiet button-small"
+                          className="button button-primary button-small"
                           disabled={unit.active === false}
                           onClick={() => onSimulate(unit.id)}
                         >
@@ -728,7 +975,7 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
           ) : (
             <div className="panel catalog-empty">
               <Search size={20} />
-              <p>Nenhuma unidade encontrada com esses filtros.</p>
+              <p>Nenhum empreendimento ou unidade encontrado com esses filtros.</p>
               {hasActiveFilters && (
                 <button type="button" className="button button-quiet button-small" onClick={clearFilters}>
                   Limpar filtros
@@ -749,6 +996,219 @@ export default function CatalogPage({ workspace, setWorkspace, onSimulate, onOpe
           </div>
         )}
       </div>
+
+      {selectedProjectGroup && (
+        <div
+          className="project-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="project-drawer-title"
+          onClick={() => setSelectedProjectName(null)}
+        >
+          <div className="project-drawer-sheet" onClick={(event) => event.stopPropagation()}>
+            <header className="project-drawer-head">
+              <div>
+                <span className="eyebrow">
+                  {selectedProjectGroup.region}
+                  {selectedProjectGroup.neighborhood ? ` · ${selectedProjectGroup.neighborhood}` : ""}
+                </span>
+                <h2 id="project-drawer-title">{selectedProjectGroup.project}</h2>
+                <p>
+                  {selectedProjectGroup.units.length} variante(s) no catálogo
+                  {selectedProjectGroup.areaSummary ? ` · ${selectedProjectGroup.areaSummary}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Fechar ficha do empreendimento"
+                onClick={() => setSelectedProjectName(null)}
+              >
+                <X size={18} />
+              </button>
+            </header>
+
+            <div className="project-drawer-highlight">
+              <div>
+                <small>A PARTIR DE</small>
+                <strong>
+                  {selectedProjectGroup.minPriceCents !== null ? formatBRL(selectedProjectGroup.minPriceCents) : "A informar"}
+                </strong>
+                <span>
+                  {selectedProjectGroup.minPriceCents !== null
+                    ? `Ato mín. 2,5%: ${formatBRL(minimumActForPrice(selectedProjectGroup.minPriceCents))}`
+                    : "Confirmar tabela"}
+                </span>
+              </div>
+              <div>
+                <small>PREVISÃO DE ENTREGA</small>
+                <strong>{selectedProjectGroup.deliveryShort}</strong>
+                <span>
+                  {selectedProjectGroup.monthsUntilDelivery !== null && !selectedProjectGroup.isDelivered
+                    ? `~${selectedProjectGroup.monthsUntilDelivery} meses até as chaves`
+                    : selectedProjectGroup.isDelivered
+                      ? "Fluxo curto / pronto"
+                      : "Confirmar cronograma oficial"}
+                </span>
+              </div>
+              <div>
+                <small>MENSALIDADES PRÉ-CHAVES</small>
+                <strong>
+                  {selectedProjectGroup.monthsUntilDelivery !== null &&
+                  selectedProjectGroup.monthsUntilDelivery > 3 &&
+                  !selectedProjectGroup.isDelivered
+                    ? `Até ${Math.max(1, selectedProjectGroup.monthsUntilDelivery - 1)}x`
+                    : "Sob consulta"}
+                </strong>
+                <span>Estimativa até o mês anterior às chaves</span>
+              </div>
+            </div>
+
+            {(() => {
+              const mats = materialsForProject(workspace.materials, selectedProjectGroup.project);
+              return (
+                <section className="project-drawer-section">
+                  <div className="project-drawer-section-head">
+                    <h3>Materiais privados (Tabela · Masterplan · Book)</h3>
+                    {onNavigate && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => {
+                          setSelectedProjectName(null);
+                          onNavigate("biblioteca");
+                        }}
+                      >
+                        Gerenciar na Biblioteca <ArrowRight size={13} />
+                      </button>
+                    )}
+                  </div>
+                  {mats.length > 0 && onOpenMaterial ? (
+                    <div className="project-drawer-materials">
+                      {mats.map((mat) => (
+                        <button
+                          key={mat.id}
+                          type="button"
+                          className={`project-material-tile cat-${mat.category}`}
+                          onClick={() => onOpenMaterial(mat)}
+                        >
+                          <span className="project-material-icon">
+                            {mat.category === "tabelas" ? (
+                              <FileSpreadsheet size={16} />
+                            ) : mat.category === "masterplans" ? (
+                              <Layers size={16} />
+                            ) : (
+                              <BookOpen size={16} />
+                            )}
+                          </span>
+                          <span>
+                            <strong>{MATERIAL_CATEGORY_META[mat.category].shortLabel}</strong>
+                            <small>{mat.name}</small>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="project-drawer-empty-materials">
+                      <span>Nenhum Book, Masterplan ou Tabela vinculado a este empreendimento ainda.</span>
+                      {onNavigate && (
+                        <button
+                          type="button"
+                          className="button button-quiet button-small"
+                          onClick={() => {
+                            setSelectedProjectName(null);
+                            onNavigate("biblioteca");
+                          }}
+                        >
+                          <FolderOpen size={13} /> Vincular pasta local
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
+
+            <section className="project-drawer-section">
+              <div className="project-drawer-section-head">
+                <h3>Tipologias e unidades ({selectedProjectGroup.units.length})</h3>
+                <button
+                  type="button"
+                  className="button button-quiet button-small"
+                  onClick={() => {
+                    const base = selectedProjectGroup.units[0];
+                    setSelectedProjectName(null);
+                    setEditing(
+                      newUnit({
+                        project: selectedProjectGroup.project,
+                        neighborhood: base?.neighborhood ?? "",
+                        region: base?.region ?? "Zona Norte",
+                        deliveryMonth: base?.deliveryMonth,
+                        deliveryYear: base?.deliveryYear,
+                        deliveryText: base?.deliveryText ?? "Entrega a confirmar",
+                      }),
+                    );
+                  }}
+                >
+                  <Plus size={13} /> Adicionar variante
+                </button>
+              </div>
+              <div className="project-drawer-units">
+                {selectedProjectGroup.units.map((u) => {
+                  const sub = formatUnitCompactSubtitle(u);
+                  const gov = governanceById.get(u.id) ?? evaluateUnitGovernance(u);
+                  return (
+                    <div key={u.id} className="project-drawer-unit-row">
+                      <div className="project-drawer-unit-info">
+                        <strong>{u.typology}</strong>
+                        <span>
+                          {sub || "Detalhes no cadastro"} · {deliveryLabel(u)}
+                        </span>
+                        {gov.appraisalEntries.length > 0 && <small>{formatAppraisalSummary(gov)}</small>}
+                      </div>
+                      <div className="project-drawer-unit-right">
+                        <strong>{priceLabel(u)}</strong>
+                        <div className="catalog-table-actions">
+                          <label className="compare-check" title="Comparar">
+                            <input
+                              type="checkbox"
+                              checked={compareIds.includes(u.id)}
+                              disabled={!compareIds.includes(u.id) && compareIds.length >= 5}
+                              onChange={() => toggleCompare(u)}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={`Editar ${u.typology}`}
+                            onClick={() => {
+                              setSelectedProjectName(null);
+                              setEditing(u);
+                            }}
+                          >
+                            <Edit3 size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-primary button-small"
+                            disabled={u.active === false}
+                            onClick={() => {
+                              setSelectedProjectName(null);
+                              onSimulate(u.id);
+                            }}
+                          >
+                            Simular <ArrowRight size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
