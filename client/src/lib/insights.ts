@@ -248,3 +248,170 @@ export const simulateInccSensitivity = (
     estimatedDeltaCents: projectedPreTotalCents - nominalPreTotalCents,
   };
 };
+
+export interface IncomeBracketRef {
+  id: "mcmv1" | "mcmv2" | "mcmv3" | "mcmv4" | "sbpe";
+  label: string;
+  incomeRangeLabel: string;
+  minIncomeCents: number;
+  maxIncomeCents: number | null;
+  propertyCeilingCents: number | null;
+  typicalQuotaLabel: string;
+  note: string;
+}
+
+/**
+ * Faixas referenciais indicativas MCMV / SBPE para orientação rápida em mesa.
+ * Valores exatos, subsídio e taxa efetiva dependem sempre do GPM/Caixa vigente.
+ */
+export const MCMV_SBPE_BRACKETS: IncomeBracketRef[] = [
+  {
+    id: "mcmv1",
+    label: "MCMV Faixa 1",
+    incomeRangeLabel: "Até R$ 2.850",
+    minIncomeCents: 0,
+    maxIncomeCents: 285000,
+    propertyCeilingCents: 26400000,
+    typicalQuotaLabel: "Até 80% + subsídio ref.",
+    note: "Maior potencial de subsídio; validar enquadramento e teto municipal no GPM.",
+  },
+  {
+    id: "mcmv2",
+    label: "MCMV Faixa 2",
+    incomeRangeLabel: "R$ 2.850,01 a R$ 4.700",
+    minIncomeCents: 285001,
+    maxIncomeCents: 470000,
+    propertyCeilingCents: 26400000,
+    typicalQuotaLabel: "Até 80% + subsídio ref.",
+    note: "Subsídio decrescente conforme renda; atenção à regra de 3+ anos de FGTS.",
+  },
+  {
+    id: "mcmv3",
+    label: "MCMV Faixa 3",
+    incomeRangeLabel: "R$ 4.700,01 a R$ 8.600",
+    minIncomeCents: 470001,
+    maxIncomeCents: 860000,
+    propertyCeilingCents: 35000000,
+    typicalQuotaLabel: "Até 80% (sem subsídio)",
+    note: "Teto referencial de R$ 350 mil; taxas reduzidas frente ao SBPE.",
+  },
+  {
+    id: "mcmv4",
+    label: "MCMV Faixa 4 (Classe Média)",
+    incomeRangeLabel: "R$ 8.600,01 a R$ 12.000",
+    minIncomeCents: 860001,
+    maxIncomeCents: 1200000,
+    propertyCeilingCents: 50000000,
+    typicalQuotaLabel: "Até 80% (PRICE/SAC)",
+    note: "Teto referencial de R$ 500 mil; verificar disponibilidade da linha na agência.",
+  },
+  {
+    id: "sbpe",
+    label: "SBPE / Mercado",
+    incomeRangeLabel: "Acima de R$ 12.000",
+    minIncomeCents: 1200001,
+    maxIncomeCents: null,
+    propertyCeilingCents: null,
+    typicalQuotaLabel: "Até 80% (PRICE ou SAC)",
+    note: "Sem teto do programa habitacional; avaliar cota SAC vs PRICE no GPM.",
+  },
+];
+
+export const classifyIncomeBracket = (incomeCents: number | null | undefined): IncomeBracketRef | null => {
+  if (incomeCents === null || incomeCents === undefined || !Number.isFinite(incomeCents) || incomeCents <= 0) {
+    return null;
+  }
+  return (
+    MCMV_SBPE_BRACKETS.find(
+      (b) => incomeCents >= b.minIncomeCents && (b.maxIncomeCents === null || incomeCents <= b.maxIncomeCents),
+    ) ?? MCMV_SBPE_BRACKETS[MCMV_SBPE_BRACKETS.length - 1]
+  );
+};
+
+export interface PriceVsSacComparison {
+  principalCents: number;
+  termMonths: number;
+  annualRatePercent: number;
+  price: {
+    firstInstallmentCents: number;
+    midInstallmentCents: number;
+    lastInstallmentCents: number;
+    totalPaidCents: number;
+    totalInterestCents: number;
+  };
+  sac: {
+    firstInstallmentCents: number;
+    midInstallmentCents: number;
+    lastInstallmentCents: number;
+    totalPaidCents: number;
+    totalInterestCents: number;
+  };
+  firstInstallmentDeltaCents: number;
+  interestSavingsSacCents: number;
+}
+
+/**
+ * Comparativo puramente ilustrativo PRICE × SAC (juros compostos mensais equivalentes, sem TR/MIP/DFI).
+ * Não substitui o simulador oficial Caixa/GPM.
+ */
+export const simulatePriceVsSacComparison = (
+  principalCents: number | null,
+  termMonths: number | null,
+  annualRatePercent: number,
+): PriceVsSacComparison | null => {
+  if (
+    principalCents === null ||
+    !Number.isFinite(principalCents) ||
+    principalCents <= 0 ||
+    termMonths === null ||
+    !Number.isFinite(termMonths) ||
+    termMonths <= 0 ||
+    !Number.isFinite(annualRatePercent) ||
+    annualRatePercent <= 0
+  ) {
+    return null;
+  }
+  const n = Math.round(termMonths);
+  const annual = annualRatePercent / 100;
+  // Taxa mensal nominal equivalente utilizada como referência didática
+  const i = annual / 12;
+  const p = principalCents;
+
+  // PRICE: parcela fixa = P * i / (1 - (1 + i)^(-n))
+  const factor = Math.pow(1 + i, -n);
+  const pricePmt = roundCents((p * i) / (1 - factor));
+  const priceTotal = pricePmt * n;
+  const priceInterest = Math.max(0, priceTotal - p);
+
+  // SAC: amortização fixa = P / n; juros do mês k = saldo * i
+  const amort = p / n;
+  const midMonth = Math.max(1, Math.ceil(n / 2));
+  const sacFirst = roundCents(amort + p * i);
+  const sacMid = roundCents(amort + (p - amort * (midMonth - 1)) * i);
+  const sacLast = roundCents(amort + (p - amort * (n - 1)) * i);
+  // Soma aritmética exata dos juros na SAC: i * P * (n + 1) / (2 * n) * n = i * P * (n + 1) / 2
+  const sacInterest = roundCents((p * i * (n + 1)) / 2);
+  const sacTotal = p + sacInterest;
+
+  return {
+    principalCents: p,
+    termMonths: n,
+    annualRatePercent,
+    price: {
+      firstInstallmentCents: pricePmt,
+      midInstallmentCents: pricePmt,
+      lastInstallmentCents: pricePmt,
+      totalPaidCents: priceTotal,
+      totalInterestCents: priceInterest,
+    },
+    sac: {
+      firstInstallmentCents: sacFirst,
+      midInstallmentCents: sacMid,
+      lastInstallmentCents: sacLast,
+      totalPaidCents: sacTotal,
+      totalInterestCents: sacInterest,
+    },
+    firstInstallmentDeltaCents: sacFirst - pricePmt,
+    interestSavingsSacCents: Math.max(0, priceInterest - sacInterest),
+  };
+};

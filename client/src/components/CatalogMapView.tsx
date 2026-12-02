@@ -202,16 +202,16 @@ export default function CatalogMapView({ groups, stands = [], projectCovers, onO
             <text x="122" y="346" textAnchor="middle" className="map-zone-label">
               RECREIO
             </text>
-            <text x="262" y="314" textAnchor="middle" className="map-zone-label">
+            <text x="262" y="294" textAnchor="middle" className="map-zone-label">
               BARRA OLÍMPICA
             </text>
-            <text x="286" y="252" textAnchor="middle" className="map-zone-label">
+            <text x="286" y="236" textAnchor="middle" className="map-zone-label">
               JACAREPAGUÁ
             </text>
-            <text x="432" y="128" textAnchor="middle" className="map-zone-label">
+            <text x="432" y="108" textAnchor="middle" className="map-zone-label">
               ZONA NORTE
             </text>
-            <text x="562" y="316" textAnchor="middle" className="map-zone-label">
+            <text x="562" y="328" textAnchor="middle" className="map-zone-label">
               PORTO / CENTRO
             </text>
             <text x="716" y="256" textAnchor="middle" className="map-zone-label">
@@ -308,18 +308,29 @@ export default function CatalogMapView({ groups, stands = [], projectCovers, onO
                   </span>
                 </div>
                 <div>
-                  <small>PREVISÃO · M²</small>
+                  <small>PREVISÃO DE ENTREGA</small>
                   <strong>
                     <CalendarDays size={13} /> {activePin.group.deliveryShort}
                   </strong>
                   <span>
+                    {activePin.group.monthsUntilDelivery !== null && !activePin.group.isDelivered
+                      ? `~${activePin.group.monthsUntilDelivery} meses até as chaves`
+                      : activePin.group.areaSummary || "—"}
+                  </span>
+                </div>
+                <div>
+                  <small>VALOR REFERENCIAL / M²</small>
+                  <strong>
                     {activePin.group.minPricePerM2Cents !== null
                       ? `${formatBRL(activePin.group.minPricePerM2Cents)}/m²`
-                      : activePin.group.areaSummary || "—"}
-                    {activePin.group.monthsUntilDelivery !== null && !activePin.group.isDelivered
-                      ? ` · ~${activePin.group.monthsUntilDelivery}m`
-                      : ""}
-                  </span>
+                      : "Sob consulta"}
+                  </strong>
+                  <span>{activePin.group.areaSummary || "Metragem a confirmar"}</span>
+                </div>
+                <div>
+                  <small>OPÇÕES NO CATÁLOGO</small>
+                  <strong>{activePin.group.units.length} variante(s)</strong>
+                  <span>{activePin.group.neighborhood || activePin.zoneLabel}</span>
                 </div>
               </div>
 
@@ -359,25 +370,29 @@ export default function CatalogMapView({ groups, stands = [], projectCovers, onO
                 </a>
               </div>
 
-              <div className="map-inspector-list">
-                <small className="eyebrow">OUTROS NO MAPA ({pins.length})</small>
-                <div className="map-quick-list">
-                  {pins.map(({ group }) => (
-                    <button
-                      key={group.project}
-                      type="button"
-                      className={`map-quick-row ${group.project === activePin.group.project ? "active" : ""}`}
-                      onClick={() => setSelectedName(group.project)}
-                    >
-                      <span>
-                        <strong>{group.project}</strong>
-                        <small>{group.neighborhood || group.region}</small>
-                      </span>
-                      <em>{group.minPriceCents !== null ? formatBRL(group.minPriceCents) : "—"}</em>
-                    </button>
-                  ))}
+              {pins.length > 1 && (
+                <div className="map-inspector-list">
+                  <small className="eyebrow">OUTROS NO MAPA ({pins.length - 1})</small>
+                  <div className="map-quick-list">
+                    {pins
+                      .filter(({ group }) => group.project !== activePin.group.project)
+                      .map(({ group }) => (
+                        <button
+                          key={group.project}
+                          type="button"
+                          className="map-quick-row"
+                          onClick={() => setSelectedName(group.project)}
+                        >
+                          <span>
+                            <strong>{group.project}</strong>
+                            <small>{group.neighborhood || group.region}</small>
+                          </span>
+                          <em>{group.minPriceCents !== null ? formatBRL(group.minPriceCents) : "—"}</em>
+                        </button>
+                      ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </>
         ) : (

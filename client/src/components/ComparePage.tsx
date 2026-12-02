@@ -1,15 +1,19 @@
 import { useMemo, useState } from "react";
 import {
   ArrowRight,
-  Award,
+  Banknote,
   CalendarDays,
   Check,
   Copy,
+  Gauge,
   GitCompareArrows,
   Info,
+  Landmark,
   MapPin,
   Printer,
   Search,
+  Tag,
+  TrendingDown,
   Users,
 } from "lucide-react";
 import type { SimulationRecord, WorkspaceData } from "../lib/models";
@@ -17,7 +21,7 @@ import type { PortfolioUnit } from "../data/portfolio";
 import type { AppToast, PageKey } from "../pages/Home";
 import { calculateSimulationEntry, type CalculatedSimulationEntry, type FlowScenario, type FullCalculation } from "../lib/calculator";
 import { generateComparisonWhatsAppMessage } from "../lib/whatsapp";
-import { calculateDocumentationEstimate, normalizeSimulationStatus, SIMULATION_STATUS_META } from "../lib/insights";
+import { calculateDocumentationEstimate, evaluatePocketThermometer, normalizeSimulationStatus, SIMULATION_STATUS_META } from "../lib/insights";
 import { unitPricePerM2Cents } from "../lib/catalogGroups";
 import { formatBRL } from "../lib/money";
 import { ComparisonVisualChart, type ComparisonChartItem } from "./SimulationCharts";
@@ -179,7 +183,8 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
         const priceM2 = unit && price ? unitPricePerM2Cents({ ...unit, priceCents: price }) : null;
         const docRj = price ? calculateDocumentationEstimate(price, 3, 1.5).totalCents : null;
         const delivScore = deliveryOrderScore(delivery, unit);
-        return { simulation, unit, client, price, priceM2, docRj, finance, delivery, delivScore, calculation, alerts, entry };
+        const pocket = evaluatePocketThermometer(client ?? null, calculation?.robust ?? null, simulation.firstPriceInstallmentCents);
+        return { simulation, unit, client, price, priceM2, docRj, finance, delivery, delivScore, calculation, alerts, entry, pocket };
       }),
     [selected, unitById, clientById],
   );
@@ -475,28 +480,28 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                   <div className="compare-winners-strip" aria-label="Menores valores nominais entre os cenários selecionados">
                     {winners.price && (
                       <div className="winner-pill">
-                        <span><Award size={13} /> Menor preço nominal</span>
+                        <span><Tag size={13} /> Menor preço nominal</span>
                         <strong>{winners.price.item.unit?.project ?? "—"}</strong>
                         <small>{formatBRL(winners.price.value)}</small>
                       </div>
                     )}
                     {winners.act && (
                       <div className="winner-pill">
-                        <span><Award size={13} /> Menor ato robusto</span>
+                        <span><Banknote size={13} /> Menor ato robusto</span>
                         <strong>{winners.act.item.unit?.project ?? "—"}</strong>
                         <small>{formatBRL(winners.act.value)}</small>
                       </div>
                     )}
                     {winners.monthly && (
                       <div className="winner-pill">
-                        <span><Award size={13} /> Menor mensal obra</span>
+                        <span><TrendingDown size={13} /> Menor mensal obra</span>
                         <strong>{winners.monthly.item.unit?.project ?? "—"}</strong>
                         <small>{formatBRL(winners.monthly.value)}</small>
                       </div>
                     )}
                     {winners.firstPrice && (
                       <div className="winner-pill">
-                        <span><Award size={13} /> Menor 1ª PRICE</span>
+                        <span><Landmark size={13} /> Menor 1ª PRICE</span>
                         <strong>{winners.firstPrice.item.unit?.project ?? "—"}</strong>
                         <small>{formatBRL(winners.firstPrice.value)}</small>
                       </div>
@@ -520,7 +525,7 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                 <ComparisonVisualChart items={chartItems} />
 
                 <div className="comparison-scenario-grid">
-                  {selectedDetails.map(({ simulation, unit, client, price, priceM2, finance, delivery, calculation, alerts }, index) => {
+                  {selectedDetails.map(({ simulation, unit, client, price, priceM2, finance, delivery, calculation, alerts, pocket }, index) => {
                     const st = normalizeSimulationStatus(simulation.status);
                     const stMeta = SIMULATION_STATUS_META[st];
                     return (
@@ -581,14 +586,26 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                           <CalendarDays size={13} />
                           <span>Entrega: {dateText(delivery?.year ?? unit?.deliveryYear, delivery?.month ?? unit?.deliveryMonth, unit?.deliveryText)}</span>
                         </div>
-                        <div
-                          className={`comparison-scenario-alerts ${alerts.length ? "has-alerts" : "no-alerts"}`}
-                          role="note"
-                          aria-label={`Alertas da simulação ${unit?.project ?? "sem unidade"}`}
-                        >
-                          <strong>{alerts.length ? `${alerts.length} ponto(s) para revisar` : "Sem alerta calculado"}</strong>
-                          <p>{alerts.slice(0, 2).join(" ") || "Confirme disponibilidade, tabela e condições vigentes antes de apresentar."}</p>
-                        </div>
+                        {pocket.hasAnyClientBudget && (
+                          <div className="comparison-scenario-pocket">
+                            <Gauge size={13} />
+                            <span>
+                              {pocket.priceIncomePercent !== null
+                                ? `PRICE: ${pocket.priceIncomePercent.toFixed(1).replace(".", ",")}% da renda`
+                                : "Bolso dentro do orçamento"}
+                            </span>
+                          </div>
+                        )}
+                        {alerts.length > 0 && (
+                          <div
+                            className="comparison-scenario-alerts has-alerts"
+                            role="note"
+                            aria-label={`Alertas da simulação ${unit?.project ?? "sem unidade"}`}
+                          >
+                            <strong>{alerts.length} ponto(s) para revisar</strong>
+                            <p>{alerts.slice(0, 2).join(" ")}</p>
+                          </div>
+                        )}
                       </article>
                     );
                   })}

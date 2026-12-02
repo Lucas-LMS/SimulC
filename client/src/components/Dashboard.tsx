@@ -5,17 +5,24 @@ import {
   BellRing,
   Building2,
   Calculator,
+  CheckCircle2,
   Clock3,
   Copy,
+  FileEdit,
   FileImage,
   FileSpreadsheet,
+  FolderCheck,
+  Info,
   Landmark,
   MessageSquare,
   Plus,
   Search,
+  Send,
+  ShieldAlert,
   Trash2,
   UserPlus,
   Users,
+  XCircle,
 } from "lucide-react";
 import type { SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
 import type { PageKey } from "../pages/Home";
@@ -33,6 +40,7 @@ interface Props {
   onNavigate: (page: PageKey) => void;
   onNewSimulation: () => void;
   onSimulateUnit?: (propertyId: string) => void;
+  onSimulateClient?: (clientId: string) => void;
   onLoadSimulation: (simulation: SimulationRecord) => void;
   onDuplicateSimulation: (simulation: SimulationRecord) => void;
   onDeleteSimulation: (simulationId: string) => void;
@@ -61,6 +69,7 @@ export default function Dashboard({
   onNavigate,
   onNewSimulation,
   onSimulateUnit,
+  onSimulateClient,
   onLoadSimulation,
   onDuplicateSimulation,
   onDeleteSimulation,
@@ -180,22 +189,40 @@ export default function Dashboard({
 
   const catalogHighlights = useMemo(() => {
     const residential = workspace.portfolio.filter((u) => u.active !== false && !isParkingOnlyUnit(u));
-    const promo = [...residential]
-      .filter((u) => isUnitPromotional(u) && unitBasePrice(u) !== null)
-      .sort((a, b) => (unitBasePrice(a) ?? Infinity) - (unitBasePrice(b) ?? Infinity))[0];
-    const bestM2 = [...residential]
-      .filter((u) => unitPricePerM2Cents(u) !== null)
-      .sort((a, b) => (unitPricePerM2Cents(a) ?? Infinity) - (unitPricePerM2Cents(b) ?? Infinity))[0];
-    const ready = [...residential]
-      .filter((u) => /pronto/i.test(u.deliveryText) && unitBasePrice(u) !== null)
-      .sort((a, b) => (unitBasePrice(a) ?? Infinity) - (unitBasePrice(b) ?? Infinity))[0];
-    const launch = [...residential]
-      .filter((u) => (u.deliveryYear ?? 0) >= 2029 && unitBasePrice(u) !== null)
-      .sort((a, b) => (unitBasePrice(a) ?? Infinity) - (unitBasePrice(b) ?? Infinity))[0];
+    const usedProjects = new Set<string>();
+    const pickUnused = (list: typeof residential) => list.find((u) => !usedProjects.has(u.project));
+
+    const promo = pickUnused(
+      [...residential]
+        .filter((u) => isUnitPromotional(u) && unitBasePrice(u) !== null)
+        .sort((a, b) => (unitBasePrice(a) ?? Infinity) - (unitBasePrice(b) ?? Infinity)),
+    );
+    if (promo) usedProjects.add(promo.project);
+
+    const bestM2 = pickUnused(
+      [...residential]
+        .filter((u) => unitPricePerM2Cents(u) !== null)
+        .sort((a, b) => (unitPricePerM2Cents(a) ?? Infinity) - (unitPricePerM2Cents(b) ?? Infinity)),
+    );
+    if (bestM2) usedProjects.add(bestM2.project);
+
+    const ready = pickUnused(
+      [...residential]
+        .filter((u) => /pronto/i.test(u.deliveryText) && unitBasePrice(u) !== null)
+        .sort((a, b) => (unitBasePrice(a) ?? Infinity) - (unitBasePrice(b) ?? Infinity)),
+    );
+    if (ready) usedProjects.add(ready.project);
+
+    const launch = pickUnused(
+      [...residential]
+        .filter((u) => (u.deliveryYear ?? 0) >= 2029 && unitBasePrice(u) !== null)
+        .sort((a, b) => (unitBasePrice(a) ?? Infinity) - (unitBasePrice(b) ?? Infinity)),
+    );
+    if (launch) usedProjects.add(launch.project);
 
     const cards: Array<{ tag: string; unit: typeof residential[number]; sub: string }> = [];
     if (promo) cards.push({ tag: "OFERTA PROMO", unit: promo, sub: promo.typology });
-    if (bestM2 && bestM2.id !== promo?.id) {
+    if (bestM2) {
       const m2 = unitPricePerM2Cents(bestM2);
       cards.push({ tag: "MENOR R$/M²", unit: bestM2, sub: m2 ? `${formatBRL(m2)}/m² · ${bestM2.typology}` : bestM2.typology });
     }
@@ -245,7 +272,7 @@ export default function Dashboard({
         <div className="welcome-pipeline-card" aria-label="Resumo executivo do funil">
           <div className="welcome-pipeline-head">
             <span>PANORAMA DO FUNIL</span>
-            <strong>{manualSimulations.length.toString().padStart(2, "0")} propostas</strong>
+            <strong>{manualSimulations.length} {manualSimulations.length === 1 ? "proposta" : "propostas"}</strong>
           </div>
           <div className="welcome-pipeline-grid">
             <div className="welcome-pipe-metric">
@@ -306,7 +333,7 @@ export default function Dashboard({
         </button>
         <button className="metric-card accent-sand" onClick={() => onNavigate("catalogo")}>
           <span className="metric-icon sand">
-            <Landmark size={17} />
+            <Building2 size={17} />
           </span>
           <span className="metric-label">UNIDADES ATIVAS</span>
           <strong>{activePortfolioCount.toString().padStart(2, "0")}</strong>
@@ -314,7 +341,10 @@ export default function Dashboard({
             de {workspace.portfolio.length} no catálogo <ArrowUpRight size={13} />
           </small>
         </button>
-        <button className="metric-card accent-amber" onClick={() => onNavigate("importar")}>
+        <button
+          className="metric-card accent-amber"
+          onClick={() => onNavigate((workspace.materials?.length ?? 0) > 0 ? "biblioteca" : "importar")}
+        >
           <span className="metric-icon amber">
             <FileImage size={17} />
           </span>
@@ -454,11 +484,23 @@ export default function Dashboard({
                   const price = simulationPrice(item);
                   const status = normalizeSimulationStatus(item.status);
                   const statusMeta = SIMULATION_STATUS_META[status];
+                  const StatusIcon =
+                    status === "enviada"
+                      ? Send
+                      : status === "negociacao"
+                        ? MessageSquare
+                        : status === "pasta"
+                          ? FolderCheck
+                          : status === "fechada"
+                            ? CheckCircle2
+                            : status === "perdida"
+                              ? XCircle
+                              : FileEdit;
                   return (
                     <div className="recent-row-wrap" key={item.id}>
                       <button className="recent-row" onClick={() => onLoadSimulation(item)}>
-                        <span className="recent-symbol">
-                          <Calculator size={17} />
+                        <span className={`recent-symbol tone-${statusMeta.tone}`}>
+                          <StatusIcon size={17} />
                         </span>
                         <span className="recent-main">
                           <strong>
@@ -621,11 +663,18 @@ export default function Dashboard({
               </div>
               <div className="followup-list">
                 {clientsWithoutSimulation.map((c) => (
-                  <button key={c.id} type="button" className="followup-row-btn" onClick={() => onNavigate("clientes")}>
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="followup-row-btn"
+                    onClick={() => (onSimulateClient ? onSimulateClient(c.id) : onNavigate("clientes"))}
+                    title={`Iniciar simulação para ${c.name}`}
+                  >
                     <span>
                       <strong>{c.name}</strong>
                       <small>
-                        {c.incomeFamilyCents ? `Renda ${formatBRL(c.incomeFamilyCents)}` : c.phone || "Completar triagem"}
+                        {c.incomeFamilyCents ? `Renda ${formatBRL(c.incomeFamilyCents)}` : c.phone || "Completar triagem"} ·{" "}
+                        <em>Simular</em>
                       </small>
                     </span>
                     <ArrowRight size={14} />
@@ -637,7 +686,7 @@ export default function Dashboard({
 
           <section className="side-note-panel">
             <span className="side-note-icon">
-              <Landmark size={17} />
+              <ShieldAlert size={17} />
             </span>
             <div className="eyebrow">REFERÊNCIA DO CATÁLOGO</div>
             <h3>Confirme antes de apresentar.</h3>
@@ -685,7 +734,9 @@ export default function Dashboard({
         </aside>
       </div>
       <div className="dashboard-disclaimer">
-        <span className="disclaimer-lock">i</span>
+        <span className="disclaimer-lock">
+          <Info size={14} />
+        </span>
         <p>
           Simulação ilustrativa. Não representa aprovação, subsídio, uso de FGTS ou condição definitiva da Cury/Caixa.
         </p>

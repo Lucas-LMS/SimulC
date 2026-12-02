@@ -12,6 +12,7 @@ import {
   LoaderCircle,
   Plus,
   ScanText,
+  ShieldCheck,
   Trash2,
   Upload,
   Wand2,
@@ -491,6 +492,7 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
             <ClipboardPaste size={15} /> Colar print
           </button>
           <button type="button" className="button button-primary" disabled={busy} onClick={() => fileRef.current?.click()}>
+            {busy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}
             {busy ? "Processando" : "Selecionar arquivo"}
           </button>
         </div>
@@ -523,7 +525,7 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
           </span>
         </div>
         <div>
-          <ShieldCheckIcon />
+          <ShieldCheck size={17} />
           <span>
             <strong>Diff e revisão obrigatória</strong>
             <small>Versões anteriores ficam preservadas como inativas no histórico.</small>
@@ -566,7 +568,7 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
                   onClick={() => setSelectedId(doc.id)}
                 >
                   <span className="doc-icon">
-                    <FileImage size={17} />
+                    {/\.pdf$/i.test(doc.name) || doc.mimeType === "application/pdf" ? <FileText size={17} /> : <FileImage size={17} />}
                   </span>
                   <span className="doc-main">
                     <strong>{doc.name}</strong>
@@ -1206,6 +1208,17 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
                                         )}
                                       </>
                                     )}
+                                    <button
+                                      type="button"
+                                      className="button button-quiet button-small danger-quiet"
+                                      onClick={() => {
+                                        patchDocument(selected.id, {
+                                          candidatePrices: selected.candidatePrices.filter((_, i) => i !== index),
+                                        });
+                                      }}
+                                    >
+                                      <Trash2 size={13} /> Descartar linha
+                                    </button>
                                   </div>
                                 )}
                               </div>
@@ -1261,13 +1274,5 @@ export default function ImportPage({ workspace, setWorkspace }: Props) {
         </section>
       </div>
     </div>
-  );
-}
-
-function ShieldCheckIcon() {
-  return (
-    <span className="shield-check-small">
-      <Check size={13} />
-    </span>
   );
 }

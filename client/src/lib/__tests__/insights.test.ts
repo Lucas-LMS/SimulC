@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { calculateAll } from "../calculator";
 import {
   calculateDocumentationEstimate,
+  classifyIncomeBracket,
   evaluatePocketThermometer,
   normalizeSimulationStatus,
   simulateInccSensitivity,
+  simulatePriceVsSacComparison,
 } from "../insights";
 import type { ClientProfile } from "../models";
 
@@ -83,5 +85,25 @@ describe("insights v2", () => {
     expect(incc!.lastMonthlyCents).toBeGreaterThan(incc!.midMonthlyCents);
     expect(incc!.estimatedDeltaCents).toBeGreaterThan(0);
     expect(incc!.nominalPreTotalCents).toBe(60_000_00);
+  });
+
+  it("classifies MCMV/SBPE income brackets accurately", () => {
+    expect(classifyIncomeBracket(null)).toBeNull();
+    expect(classifyIncomeBracket(0)).toBeNull();
+    expect(classifyIncomeBracket(2_500_00)?.id).toBe("mcmv1");
+    expect(classifyIncomeBracket(4_000_00)?.id).toBe("mcmv2");
+    expect(classifyIncomeBracket(7_000_00)?.id).toBe("mcmv3");
+    expect(classifyIncomeBracket(10_500_00)?.id).toBe("mcmv4");
+    expect(classifyIncomeBracket(18_000_00)?.id).toBe("sbpe");
+  });
+
+  it("simulates illustrative PRICE vs SAC comparison with higher SAC first installment and lower total interest", () => {
+    expect(simulatePriceVsSacComparison(null, 360, 8.16)).toBeNull();
+    const cmp = simulatePriceVsSacComparison(240_000_00, 360, 8.16);
+    expect(cmp).not.toBeNull();
+    expect(cmp!.sac.firstInstallmentCents).toBeGreaterThan(cmp!.price.firstInstallmentCents);
+    expect(cmp!.sac.lastInstallmentCents).toBeLessThan(cmp!.price.lastInstallmentCents);
+    expect(cmp!.interestSavingsSacCents).toBeGreaterThan(0);
+    expect(cmp!.firstInstallmentDeltaCents).toBe(cmp!.sac.firstInstallmentCents - cmp!.price.firstInstallmentCents);
   });
 });

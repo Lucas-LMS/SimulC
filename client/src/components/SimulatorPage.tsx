@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle, ArrowRight, BarChart3, BookOpen, CalendarDays, Check, ChevronDown, ClipboardPaste, Copy, Download, FileSpreadsheet, FileText,
-  Film, FolderOpen, Gauge, Image as ImageIcon, Info, Layers, LoaderCircle, MessageSquare, Plus, Presentation, Printer, RotateCcw, Save, Send, ShieldCheck, SlidersHorizontal, Trash2, TrendingUp, Upload, UserPlus, X,
+  Film, FolderOpen, Gauge, Image as ImageIcon, Info, Layers, LoaderCircle, MessageSquare, Plus, Presentation, Printer, RotateCcw, Save, Scale, Send, ShieldCheck, SlidersHorizontal, Trash2, TrendingUp, Upload, UserPlus, X,
 } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { AnnualPayment, ClientPriceProfile, ClientProfile, PaymentDate, PrivateMaterialItem, SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
@@ -16,9 +16,12 @@ import { countMonthlyPayments, isShortOrImmediateDelivery, listMonthlyDates, mon
 import { buildInternalSummary, generateWhatsAppMessage } from "../lib/whatsapp";
 import {
   calculateDocumentationEstimate,
+  classifyIncomeBracket,
   evaluatePocketThermometer,
+  MCMV_SBPE_BRACKETS,
   normalizeSimulationStatus,
   simulateInccSensitivity,
+  simulatePriceVsSacComparison,
   SIMULATION_STATUS_META,
   SIMULATION_STATUS_ORDER,
 } from "../lib/insights";
@@ -219,6 +222,7 @@ export default function SimulatorPage({
   const [itbiPercent, setItbiPercent] = useState(3);
   const [rgiPercent, setRgiPercent] = useState(1.5);
   const [inccRate, setInccRate] = useState(0.5);
+  const [priceSacAnnualRate, setPriceSacAnnualRate] = useState(8.16);
   const [cardBusy, setCardBusy] = useState(false);
   const [newClientOpen, setNewClientOpen] = useState(false);
   const [newClientName, setNewClientName] = useState("");
@@ -633,6 +637,19 @@ export default function SimulatorPage({
     () => simulateInccSensitivity(activeChartScenario, inccRate),
     [activeChartScenario, inccRate],
   );
+  const incomeBracket = useMemo(
+    () => classifyIncomeBracket(familyIncome),
+    [familyIncome],
+  );
+  const priceSacComparison = useMemo(
+    () =>
+      simulatePriceVsSacComparison(
+        calculation.financingUsedCents,
+        draft.financingTermMonths ?? 420,
+        priceSacAnnualRate,
+      ),
+    [calculation.financingUsedCents, draft.financingTermMonths, priceSacAnnualRate],
+  );
 
   const buildCardPayload = () => ({
     client,
@@ -832,8 +849,8 @@ export default function SimulatorPage({
                     })}</div>}</div>}
               </div>}
               <MoneyField label="Preço adotado nesta simulação" value={priceCents || null} onChange={(value) => { const nextPrice = value ?? property?.priceCents ?? property?.priceLowCents ?? 0; const cap = Math.floor(nextPrice * 0.8); const autoCap = nextPrice > 0 && draft.financingAmountCents !== null && draft.financingAmountCents > cap; update({ priceOverrideCents: value, ...(autoCap ? { financingAmountCents: cap, financingManualOverride: false, gpmReportedFinancingAmountCents: draft.gpmReportedFinancingAmountCents ?? draft.financingAmountCents, gpmReportedPriceReferenceCents: draft.gpmReportedPriceReferenceCents ?? priceCents } : {}) }); if (autoCap) setGpmNotice(`Preço alterado; financiamento ajustado automaticamente de ${formatBRL(draft.financingAmountCents!)} para o novo teto de 80% (${formatBRL(cap)}). O valor GPM original permanece preservado para conferência.`); }} hint="O preço pode ser alterado sem mudar o cadastro do catálogo; financiamento importado/projetado é limitado a 80%." />
-              <MoneyField label="Renda familiar mensal" value={familyIncome} onChange={(value) => { if (client) setWorkspace((current) => ({ ...current, clients: current.clients.map((item) => item.id === client.id ? { ...item, incomeFamilyCents: value, updatedAt: new Date().toISOString() } : item) })); }} hint="Editar aqui também atualiza o perfil do cliente." />
-              <MoneyField label="Ato disponível informado" value={availableAct} onChange={(value) => { if (client) setWorkspace((current) => ({ ...current, clients: current.clients.map((item) => item.id === client.id ? { ...item, availableActCents: value, updatedAt: new Date().toISOString() } : item) })); }} />
+              <MoneyField label="Renda familiar mensal" value={familyIncome} disabled={!client} onChange={(value) => { if (client) setWorkspace((current) => ({ ...current, clients: current.clients.map((item) => item.id === client.id ? { ...item, incomeFamilyCents: value, updatedAt: new Date().toISOString() } : item) })); }} hint={client ? "Editar aqui também atualiza o perfil do cliente." : "Selecione ou cadastre um perfil acima para editar a renda."} />
+              <MoneyField label="Ato disponível informado" value={availableAct} disabled={!client} onChange={(value) => { if (client) setWorkspace((current) => ({ ...current, clients: current.clients.map((item) => item.id === client.id ? { ...item, availableActCents: value, updatedAt: new Date().toISOString() } : item) })); }} hint={!client ? "Disponível ao vincular um cliente." : undefined} />
               <label className="form-field"><span>Simulação iniciada em (ato)</span><div className="date-control"><CalendarDays size={15} /><input type="month" value={monthKey(actDate)} onChange={(event) => { const date = parseMonthKey(event.target.value); if (date) update({ actDate: date, annualDatesOverride: null, directAnnualDatesOverride: null }); }} /></div></label>
               <DateField label="Entrega / chaves" value={deliveryDate} onChange={(value) => { update({ deliveryOverride: value, annualDatesOverride: null, directAnnualDatesOverride: null, monthlyCountOverride: null, directMonthlyCountOverride: null }); if (value) setWorkspace((current) => ({ ...current, portfolio: current.portfolio.map((unit) => unit.id === property.id ? recordSimulationDelivery(unit, value) : unit) })); }} hint={deliveryDate ? "Ajuste se o mês da tabela estiver pendente; datas vindas do simulador ficam marcadas como premissa." : "O catálogo só informou o ano ou não trouxe a data. Escolha um mês apenas como premissa explícita."} />
               <label className="form-field"><span>Status da proposta</span><select value={normalizeSimulationStatus(draft.status)} onChange={(event) => update({ status: event.target.value as SimulationStatus })}>{SIMULATION_STATUS_ORDER.map((key) => <option key={key} value={key}>{SIMULATION_STATUS_META[key].label}</option>)}</select></label>
@@ -870,9 +887,31 @@ export default function SimulatorPage({
             <div className="form-grid">
               <div className="form-field"><MoneyField label="Financiamento adotado nesta simulação" value={draft.financingAmountCents} onChange={(value) => update({ financingAmountCents: value, financingManualOverride: value !== null && priceCents > 0 && value > Math.floor(priceCents * 0.8) })} hint="Importações e projeções são limitadas a 80%; acima disso, o cálculo só usa o valor se você o editar manualmente." />{draft.gpmReportedFinancingAmountCents !== null && draft.gpmReportedFinancingAmountCents !== undefined && draft.financingAmountCents !== null && draft.gpmReportedFinancingAmountCents !== draft.financingAmountCents && <div className="field-note price-cap-note"><Info size={14} /><span>GPM reportou {formatBRL(draft.gpmReportedFinancingAmountCents)}{draft.gpmReportedPriceReferenceCents ? ` para base de ${formatBRL(draft.gpmReportedPriceReferenceCents)}` : ""}. Valor informado/adotado no cenário: {formatBRL(draft.financingAmountCents)}; confira a origem e o efeito do teto.</span></div>}{draft.financingAmountCents !== null && priceCents > 0 && draft.financingAmountCents > priceCents * 0.8 && <div className="flow-alert danger-alert"><AlertCircle size={15} /><span>{draft.financingManualOverride ? `Override manual: o cálculo usa ${formatBRL(draft.financingAmountCents)}, acima do teto indicativo de 80% (${formatBRL(Math.floor(priceCents * 0.8))}); confirme com a Caixa.` : `Valor salvo acima do teto indicativo de 80% (${formatBRL(Math.floor(priceCents * 0.8))}); até uma edição manual explícita, o cálculo usa o teto.`}</span><button className="button button-small button-quiet" onClick={() => update({ financingAmountCents: Math.floor(priceCents * 0.8), financingManualOverride: false, gpmReportedFinancingAmountCents: draft.gpmReportedFinancingAmountCents ?? draft.financingAmountCents, gpmReportedPriceReferenceCents: draft.gpmReportedPriceReferenceCents ?? priceCents })}>Aplicar teto de 80%</button></div>}</div>
               <div className="form-field"><MoneyField label="1ª parcela PRICE estimada" value={draft.firstPriceInstallmentCents} onChange={(value) => update({ firstPriceInstallmentCents: value })} />{draft.gpmReportedFirstPriceInstallmentCents !== null && draft.gpmReportedFirstPriceInstallmentCents !== undefined && draft.firstPriceInstallmentCents !== null && draft.gpmReportedFirstPriceInstallmentCents !== draft.firstPriceInstallmentCents && <div className="field-note"><Info size={14} /><span>GPM reportou {formatBRL(draft.gpmReportedFirstPriceInstallmentCents)}{draft.gpmReportedPriceReferenceCents ? ` para base de ${formatBRL(draft.gpmReportedPriceReferenceCents)}` : ""}. Valor usado: {formatBRL(draft.firstPriceInstallmentCents)}; projeção proporcional ao preço, não novo cálculo bancário.</span></div>}</div>
-              <label className="form-field"><span>Prazo da simulação</span><div className="unit-control"><input type="number" min="1" value={draft.financingTermMonths ?? ""} onChange={(e) => update({ financingTermMonths: e.target.value ? Number(e.target.value) : null })} placeholder="—" /><span>meses</span></div><small>Use o prazo fornecido pelo GPM/PRICE.</small></label>
-              <label className="form-field"><span>Linha / faixa informada</span><input value={draft.financingLine} onChange={(e) => update({ financingLine: e.target.value })} placeholder="MCMV, SBPE ou conforme documento" /></label>
-              <label className="form-field"><span>Sistema</span><input value={draft.financingSystem} onChange={(e) => update({ financingSystem: e.target.value })} placeholder="PRICE / SAC / não informado" /></label>
+              <div className="form-field">
+                <label className="form-field"><span>Prazo da simulação</span><div className="unit-control"><input type="number" min="1" value={draft.financingTermMonths ?? ""} onChange={(e) => update({ financingTermMonths: e.target.value ? Number(e.target.value) : null })} placeholder="—" /><span>meses</span></div></label>
+                <div className="preset-chips">
+                  {[360, 420].map((term) => (
+                    <button key={term} type="button" className={`preset-chip ${draft.financingTermMonths === term ? "accent" : ""}`} onClick={() => update({ financingTermMonths: term })}>{term}m</button>
+                  ))}
+                </div>
+                <small>Use o prazo fornecido pelo GPM/PRICE.</small>
+              </div>
+              <div className="form-field">
+                <label className="form-field"><span>Linha / faixa informada</span><input value={draft.financingLine} onChange={(e) => update({ financingLine: e.target.value })} placeholder="MCMV, SBPE ou conforme documento" /></label>
+                <div className="preset-chips">
+                  {["MCMV", "SBPE"].map((line) => (
+                    <button key={line} type="button" className={`preset-chip ${draft.financingLine.toUpperCase() === line ? "accent" : ""}`} onClick={() => update({ financingLine: line })}>{line}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="form-field">
+                <label className="form-field"><span>Sistema</span><input value={draft.financingSystem} onChange={(e) => update({ financingSystem: e.target.value })} placeholder="PRICE / SAC / não informado" /></label>
+                <div className="preset-chips">
+                  {["PRICE", "SAC"].map((sys) => (
+                    <button key={sys} type="button" className={`preset-chip ${draft.financingSystem.toUpperCase() === sys ? "accent" : ""}`} onClick={() => update({ financingSystem: sys })}>{sys}</button>
+                  ))}
+                </div>
+              </div>
               <details className="sim-advanced-details span-2" open={Boolean(draft.financingRate || draft.gpmReportedSubsidyCents || draft.gpmReportedQuotaPercent || draft.gpmReportedIncomeCommitmentPercent || draft.gpmReportedFees || draft.financingNotes)}>
                 <summary>Detalhes adicionais do GPM (taxa, subsídio, cota e observações)</summary>
                 <div className="form-grid sim-advanced-grid">
@@ -1009,6 +1048,14 @@ export default function SimulatorPage({
                 </button>
               </div>
             </div>
+            {!draft.includeDirect && !collapsedSections["04"] && (
+              <div className="direct-disabled-cta">
+                <span>Tabela Direta Cury desativada neste cenário (padrão Financiamento Caixa).</span>
+                <button type="button" className="button button-quiet button-small" onClick={() => update({ includeDirect: true })}>
+                  <Plus size={14} /> Ativar Tabela Direta
+                </button>
+              </div>
+            )}
             {draft.includeDirect && !collapsedSections["04"] && <>
               <div className="direct-split-band"><div className="form-field"><label className="form-field"><span>Pré-chaves</span><div className="unit-control percent-control"><input type="number" min="0" max="100" step="0.1" value={draft.directPrePercent} onChange={(e) => update({ directPrePercent: Number(e.target.value) })} /><span>% do preço</span></div></label><div className="preset-chips">{[50, 55, 60].map((pct) => <button key={pct} type="button" className={`preset-chip ${draft.directPrePercent === pct ? "accent" : ""}`} onClick={() => update({ directPrePercent: pct })}>{pct}%{pct === 55 ? " padrão" : ""}</button>)}</div></div><div className="split-divider"><ArrowRight size={16} /></div><div className="direct-post-value"><small>PÓS-CHAVES · DIRETO COM A CURY</small><strong>{formatNumber(calculation.directPostPercent, 1)}% <i>·</i> {formatBRL(calculation.directPostCents)}</strong><span>Montante; prazo/juros não presumidos.</span></div></div>
               {draft.directPrePercent !== 55 && <div className="flow-alert"><Info size={15} /> Percentual alterado manualmente: esta simulação não usa o padrão 55% pré / 45% pós. Confira as condições documentadas.</div>}
@@ -1030,9 +1077,16 @@ export default function SimulatorPage({
                   <span className="eyebrow">ESPELHO EM TEMPO REAL</span>
                   <h2>Resumo da proposta</h2>
                 </div>
-                <span className={`audit-chip ${calculation.robust?.isBalanced ? "ok" : "review"}`}>
-                  {calculation.robust?.isBalanced ? <><Check size={12} /> FECHA</> : <><AlertCircle size={12} /> REVISAR</>}
-                </span>
+                <div className="summary-hero-badges">
+                  <span className={`audit-chip ${calculation.robust?.isBalanced ? "ok" : "review"}`}>
+                    {calculation.robust?.isBalanced ? <><Check size={12} /> FECHA</> : <><AlertCircle size={12} /> REVISAR</>}
+                  </span>
+                  {isDirty && (
+                    <button type="button" className="button button-accent button-small no-print" onClick={save}>
+                      <Save size={12} /> Salvar
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="summary-kpi-grid">
                 <div className="summary-kpi-cell">
@@ -1305,13 +1359,81 @@ export default function SimulatorPage({
                     </div>
                   </details>
                 )}
+
+                {priceSacComparison && (
+                  <details className="insight-details no-print">
+                    <summary>
+                      <span><Scale size={13} /> <strong>Comparativo PRICE × SAC (ilustrativo)</strong></span>
+                      <span className="insight-badge">{formatNumber(priceSacAnnualRate, 2)}% a.a.</span>
+                    </summary>
+                    <div className="insight-details-body">
+                      <div className="preset-chips">
+                        {[
+                          { rate: 7.66, label: "7,66% · MCMV ref." },
+                          { rate: 8.16, label: "8,16% · Faixa 3 ref." },
+                          { rate: 9.9, label: "9,90% · SBPE ref." },
+                        ].map((preset) => (
+                          <button
+                            key={preset.rate}
+                            type="button"
+                            className={`preset-chip ${priceSacAnnualRate === preset.rate ? "accent" : ""}`}
+                            onClick={() => setPriceSacAnnualRate(preset.rate)}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="price-sac-compare-grid">
+                        <div className="price-sac-col">
+                          <span className="eyebrow">TABELA PRICE</span>
+                          <strong>{formatBRL(priceSacComparison.price.firstInstallmentCents)}</strong>
+                          <small>Parcela base fixa ({priceSacComparison.termMonths}m)</small>
+                          <small>Última ref.: {formatBRL(priceSacComparison.price.lastInstallmentCents)}</small>
+                          <small>Juros estim.: {formatBRL(priceSacComparison.price.totalInterestCents)}</small>
+                        </div>
+                        <div className="price-sac-col is-sac">
+                          <span className="eyebrow">TABELA SAC</span>
+                          <strong>{formatBRL(priceSacComparison.sac.firstInstallmentCents)}</strong>
+                          <small>1ª parcela (+{formatBRL(priceSacComparison.firstInstallmentDeltaCents)} vs PRICE)</small>
+                          <small>Última ref.: {formatBRL(priceSacComparison.sac.lastInstallmentCents)}</small>
+                          <small>Economia juros: {formatBRL(priceSacComparison.interestSavingsSacCents)}</small>
+                        </div>
+                      </div>
+                      <small className="small-note">Simulação didática sem TR, MIP ou DFI sobre {formatBRL(priceSacComparison.principalCents)}. Não substitui o GPM Caixa.</small>
+                    </div>
+                  </details>
+                )}
+
+                <details className="insight-details no-print">
+                  <summary>
+                    <span><Gauge size={13} /> <strong>Enquadramento referencial MCMV / SBPE</strong></span>
+                    <span className="insight-badge">{incomeBracket ? incomeBracket.label : "Sem renda"}</span>
+                  </summary>
+                  <div className="insight-details-body">
+                    <div className="bracket-ref-list">
+                      {MCMV_SBPE_BRACKETS.map((b) => {
+                        const isMatch = incomeBracket?.id === b.id;
+                        return (
+                          <div key={b.id} className={`bracket-ref-item ${isMatch ? "is-active" : ""}`}>
+                            <div>
+                              <strong>{b.label}</strong>
+                              <small>{b.incomeRangeLabel} · {b.typicalQuotaLabel}</small>
+                            </div>
+                            <span>{b.propertyCeilingCents ? `Teto ${formatBRL(b.propertyCeilingCents)}` : "Sem teto"}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <small className="small-note">Referência indicativa para conversa inicial; enquadramento, subsídio e taxa dependem do GPM oficial Caixa.</small>
+                  </div>
+                </details>
               </div>
             )}
 
             {summaryTab === "enviar" && (
               <div className="summary-tab-panel">
                 <div className="segmented-tabs no-print">
-                  <button className={view === "whatsapp" ? "active" : ""} onClick={() => setView("whatsapp")}><MessageCircleIcon /> WhatsApp</button>
+                  <button className={view === "whatsapp" ? "active" : ""} onClick={() => setView("whatsapp")}><MessageSquare size={14} /> WhatsApp</button>
                   <button className={view === "interno" ? "active" : ""} onClick={() => setView("interno")}><FileText size={14} /> Conferência interna</button>
                 </div>
                 {view === "interno" ? (
@@ -1528,5 +1650,3 @@ export default function SimulatorPage({
     </div>
   );
 }
-
-function MessageCircleIcon() { return <span className="message-mini">WA</span>; }

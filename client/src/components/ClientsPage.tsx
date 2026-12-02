@@ -3,16 +3,21 @@ import {
   ArrowRight,
   Calculator,
   Check,
+  ClipboardCheck,
   ClipboardPaste,
   FileImage,
+  FileSpreadsheet,
   Info,
   MessageSquare,
   Plus,
+  Save,
   Search,
   Sparkles,
+  Trash2,
   Upload,
   UserRound,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
 import type { ClientPriceProfile, ClientProfile, SimulationRecord, WorkspaceData } from "../lib/models";
@@ -743,7 +748,7 @@ export default function ClientsPage({
               )}
               {selected && (
                 <button className="icon-button danger-quiet" aria-label="Excluir cliente" title="Excluir cliente" onClick={remove}>
-                  <X size={17} />
+                  <Trash2 size={16} />
                 </button>
               )}
             </div>
@@ -787,7 +792,7 @@ export default function ClientsPage({
               className={`summary-tab-btn ${profileTab === "triagem" ? "active" : ""}`}
               onClick={() => setProfileTab("triagem")}
             >
-              1. Triagem & Contato
+              <ClipboardCheck size={14} /> 1. Triagem & Contato
             </button>
             <button
               type="button"
@@ -796,7 +801,7 @@ export default function ClientsPage({
               className={`summary-tab-btn ${profileTab === "financeiro" ? "active" : ""}`}
               onClick={() => setProfileTab("financeiro")}
             >
-              2. Financeiro & FGTS
+              <Wallet size={14} /> 2. Financeiro & FGTS
             </button>
             <button
               type="button"
@@ -805,7 +810,7 @@ export default function ClientsPage({
               className={`summary-tab-btn ${profileTab === "preferencias" ? "active" : ""}`}
               onClick={() => setProfileTab("preferencias")}
             >
-              3. Preferências & PRICE
+              <FileSpreadsheet size={14} /> 3. Preferências & PRICE
             </button>
             <button
               type="button"
@@ -814,7 +819,7 @@ export default function ClientsPage({
               className={`summary-tab-btn ${profileTab === "simulacoes" ? "active" : ""}`}
               onClick={() => setProfileTab("simulacoes")}
             >
-              4. Simulações ({clientSims.length})
+              <Calculator size={14} /> 4. Simulações ({clientSims.length})
             </button>
           </div>
 
@@ -1217,8 +1222,8 @@ export default function ClientsPage({
                 </button>
               )}
               <button className="button button-primary" disabled={!form.name.trim()} onClick={save}>
-                {savedNotice ? <Check size={16} /> : <Plus size={16} />}
-                {savedNotice ? "Salvo" : "Salvar perfil"}
+                {savedNotice ? <Check size={16} /> : selected ? <Save size={16} /> : <Plus size={16} />}
+                {savedNotice ? "Salvo" : selected ? "Salvar alterações" : "Salvar perfil"}
               </button>
             </div>
           </div>

@@ -4,20 +4,23 @@ import {
   ArrowDownToLine,
   ArrowLeftRight,
   BookOpenCheck,
+  Building2,
   Calculator,
   Check,
   ChevronRight,
   CircleHelp,
+  ClipboardList,
   Cloud,
   FileSpreadsheet,
   FolderLock,
   Home as HomeIcon,
   Info,
-  Landmark,
   LoaderCircle,
   Menu,
   Moon,
+  Plus,
   RefreshCw,
+  Search,
   Settings2,
   ShieldCheck,
   Sun,
@@ -54,9 +57,11 @@ const ComparePage = lazy(() => import("../components/ComparePage"));
 const RecommendationsPage = lazy(() => import("../components/RecommendationsPage"));
 const MaterialsPage = lazy(() => import("../components/MaterialsPage"));
 const SupportHubPage = lazy(() => import("../components/SupportHubPage"));
+const TriagePage = lazy(() => import("../components/TriagePage"));
 
 export type PageKey =
   | "inicio"
+  | "triagem"
   | "simulador"
   | "clientes"
   | "catalogo"
@@ -74,6 +79,7 @@ export interface AppToast {
 
 const VALID_PAGES = new Set<PageKey>([
   "inicio",
+  "triagem",
   "simulador",
   "clientes",
   "catalogo",
@@ -91,12 +97,13 @@ const AUTO_BACKUP_INTERVAL_MS = 5 * 60 * 1000;
 
 const NAVIGATION = [
   { id: "inicio" as const, title: "Visão geral", icon: HomeIcon, group: "ATENDIMENTO" },
+  { id: "triagem" as const, title: "Triagem guiada", icon: ClipboardList, group: "ATENDIMENTO" },
   { id: "simulador" as const, title: "Simular fluxo", icon: Calculator, group: "ATENDIMENTO" },
   { id: "clientes" as const, title: "Clientes", icon: Users, group: "ATENDIMENTO" },
-  { id: "catalogo" as const, title: "Empreendimentos", icon: Landmark, group: "PORTFÓLIO & BASE" },
+  { id: "catalogo" as const, title: "Empreendimentos", icon: Building2, group: "PORTFÓLIO & BASE" },
   { id: "importar" as const, title: "Importar tabela", icon: FileSpreadsheet, group: "PORTFÓLIO & BASE" },
   { id: "biblioteca" as const, title: "Biblioteca privada", icon: FolderLock, group: "PORTFÓLIO & BASE" },
-  { id: "apoio" as const, title: "Apoio interno", icon: BookOpenCheck, group: "PORTFÓLIO & BASE" },
+  { id: "apoio" as const, title: "Apoio & Playbook", icon: BookOpenCheck, group: "PORTFÓLIO & BASE" },
   { id: "recomendacoes" as const, title: "Recomendações", icon: WalletCards, group: "DECISÃO" },
   { id: "comparar" as const, title: "Comparar simulações", icon: ArrowLeftRight, group: "DECISÃO" },
 ];
@@ -194,8 +201,9 @@ function AppSidebar({
           aria-current={page === "configuracoes" ? "page" : undefined}
           onClick={() => setPage("configuracoes")}
         >
-          <Settings2 size={18} />
+          <Settings2 size={17} strokeWidth={1.85} />
           <span>Dados e backup</span>
+          {page === "configuracoes" && <span className="nav-current" />}
         </button>
         <button
           type="button"
@@ -924,6 +932,41 @@ export default function Home() {
     return new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium" }).format(date);
   }, []);
 
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState("");
+  const activeClient = useMemo(
+    () => workspace.clients.find((c) => c.id === activeClientId) ?? null,
+    [workspace.clients, activeClientId],
+  );
+
+  useEffect(() => {
+    const onGlobalKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCmdOpen((open) => !open);
+        setCmdQuery("");
+        return;
+      }
+      if (event.key === "Escape" && cmdOpen) {
+        setCmdOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, [cmdOpen]);
+
+  const cmdResults = useMemo(() => {
+    const term = cmdQuery.trim().toLocaleLowerCase("pt-BR");
+    const pages = NAVIGATION.filter((n) => !term || n.title.toLocaleLowerCase("pt-BR").includes(term)).slice(0, 5);
+    const clients = workspace.clients
+      .filter((c) => !term || `${c.name} ${c.phone}`.toLocaleLowerCase("pt-BR").includes(term))
+      .slice(0, 4);
+    const projects = [...new Map(workspace.portfolio.filter((u) => u.active !== false).map((u) => [u.project, u])).values()]
+      .filter((u) => !term || `${u.project} ${u.neighborhood} ${u.region}`.toLocaleLowerCase("pt-BR").includes(term))
+      .slice(0, 5);
+    return { pages, clients, projects };
+  }, [cmdQuery, workspace.clients, workspace.portfolio]);
+
   return (
     <div className="app-shell">
       <AppSidebar
@@ -963,6 +1006,39 @@ export default function Home() {
             <span>{pageTitle}</span>
           </div>
           <div className="topbar-right">
+            {activeClient && (
+              <span className="active-client-pill" title="Cliente selecionado para atendimento">
+                <UserRound size={13} strokeWidth={1.85} />
+                <span>{activeClient.name.split(" ")[0]}</span>
+                <button
+                  type="button"
+                  aria-label="Limpar cliente ativo"
+                  onClick={() => setActiveClientId("")}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            )}
+            <button
+              type="button"
+              className="topbar-cmd-btn"
+              title="Busca rápida (Ctrl+K)"
+              onClick={() => {
+                setCmdOpen(true);
+                setCmdQuery("");
+              }}
+            >
+              <Search size={14} strokeWidth={1.85} />
+              <span className="cmd-btn-label">Buscar</span>
+              <kbd>Ctrl+K</kbd>
+            </button>
+            <button
+              type="button"
+              className="button button-primary button-small topbar-sim-btn"
+              onClick={() => startSimulation(activeClientId)}
+            >
+              <Plus size={14} /> Simular
+            </button>
             <span className="save-indicator">
               <span
                 className={`save-dot ${
@@ -1011,11 +1087,31 @@ export default function Home() {
                 workspace={workspace}
                 onNavigate={setPage}
                 onNewSimulation={() => startSimulation()}
-                onSimulateUnit={(propertyId) => startSimulation("", propertyId)}
+                onSimulateUnit={(propertyId) => startSimulation(activeClientId, propertyId)}
+                onSimulateClient={(clientId) => startSimulation(clientId)}
                 onLoadSimulation={loadSimulation}
                 onDuplicateSimulation={duplicateSimulation}
                 onDeleteSimulation={deleteSimulation}
                 onUpdateSimulationStatus={updateSimulationStatus}
+              />
+            )}
+            {page === "triagem" && (
+              <TriagePage
+                workspace={workspace}
+                onCreateClient={(client) => {
+                  setWorkspace((current) => ({ ...current, clients: [client, ...current.clients] }));
+                  setActiveClientId(client.id);
+                }}
+                onSaveSimulationAndOpen={(simulation, client) => {
+                  if (client) {
+                    setWorkspace((current) => ({ ...current, clients: [client, ...current.clients] }));
+                    setActiveClientId(client.id);
+                  }
+                  setActiveSimulation(simulation);
+                  setPage("simulador");
+                }}
+                onNavigate={setPage}
+                onNotify={notify}
               />
             )}
             {page === "simulador" && (
@@ -1119,6 +1215,114 @@ export default function Home() {
           <span>Base de catálogo: referência fornecida em nov/2026</span>
         </footer>
       </main>
+
+      <nav className="mobile-bottom-nav no-print" aria-label="Atalhos rápidos mobile">
+        {[
+          { id: "inicio" as const, label: "Início", icon: HomeIcon },
+          { id: "triagem" as const, label: "Triagem", icon: ClipboardList },
+          { id: "simulador" as const, label: "Simular", icon: Calculator },
+          { id: "catalogo" as const, label: "Imóveis", icon: Building2 },
+        ].map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            className={`mobile-bottom-item ${page === id ? "active" : ""}`}
+            onClick={() => setPage(id)}
+          >
+            <Icon size={18} strokeWidth={1.85} />
+            <span>{label}</span>
+          </button>
+        ))}
+        <button
+          type="button"
+          className={`mobile-bottom-item ${mobileNav ? "active" : ""}`}
+          onClick={() => setMobileNav(true)}
+        >
+          <Menu size={18} strokeWidth={1.85} />
+          <span>Menu</span>
+        </button>
+      </nav>
+
+      {cmdOpen && (
+        <div className="cmd-backdrop no-print" role="dialog" aria-modal="true" aria-label="Busca rápida" onClick={() => setCmdOpen(false)}>
+          <div className="cmd-palette" onClick={(e) => e.stopPropagation()}>
+            <div className="cmd-input-row">
+              <Search size={16} />
+              <input
+                autoFocus
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                placeholder="Ir para página, cliente ou empreendimento…"
+              />
+              <button type="button" className="icon-button" aria-label="Fechar busca" onClick={() => setCmdOpen(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="cmd-results">
+              {cmdResults.pages.length > 0 && (
+                <div className="cmd-group">
+                  <small>PÁGINAS</small>
+                  {cmdResults.pages.map((p) => {
+                    const Icon = p.icon;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className="cmd-item"
+                        onClick={() => {
+                          setPage(p.id);
+                          setCmdOpen(false);
+                        }}
+                      >
+                        <Icon size={15} /> <span>{p.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {cmdResults.clients.length > 0 && (
+                <div className="cmd-group">
+                  <small>CLIENTES (SELECIONAR & SIMULAR)</small>
+                  {cmdResults.clients.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className="cmd-item"
+                      onClick={() => {
+                        setActiveClientId(c.id);
+                        setCmdOpen(false);
+                        startSimulation(c.id);
+                      }}
+                    >
+                      <UserRound size={15} /> <span>{c.name}</span>
+                      <em>{c.phone || "Sem fone"}</em>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {cmdResults.projects.length > 0 && (
+                <div className="cmd-group">
+                  <small>EMPREENDIMENTOS (SIMULAR)</small>
+                  {cmdResults.projects.map((u) => (
+                    <button
+                      key={u.id}
+                      type="button"
+                      className="cmd-item"
+                      onClick={() => {
+                        setCmdOpen(false);
+                        startSimulation(activeClientId, u.id);
+                      }}
+                    >
+                      <Building2 size={15} /> <span>{u.project}</span>
+                      <em>{u.neighborhood || u.region}</em>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {activeVideo && (
         <div

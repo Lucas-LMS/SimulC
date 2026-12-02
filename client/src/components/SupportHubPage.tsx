@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BookOpenCheck,
+  Calculator,
   Check,
   ClipboardCheck,
   Copy,
@@ -19,6 +20,8 @@ import type { Dispatch, SetStateAction } from "react";
 import type { BrokerFaqItem, BrokerStandItem, WorkspaceData } from "../lib/models";
 import type { AppToast } from "../pages/Home";
 import { buildGoogleMapsUrl, DEFAULT_BROKER_FAQ, PRE_PROPOSAL_CHECKLIST } from "../lib/brokerSupport";
+import { calculateDocumentationEstimate, classifyIncomeBracket, MCMV_SBPE_BRACKETS } from "../lib/insights";
+import { formatBRL } from "../lib/money";
 import { createId } from "../lib/storage";
 
 interface Props {
@@ -27,7 +30,7 @@ interface Props {
   onNotify: (toast: AppToast) => void;
 }
 
-type SupportTab = "checklist" | "faq" | "stands" | "whatsapp";
+type SupportTab = "checklist" | "faq" | "stands" | "whatsapp" | "enquadramento";
 
 const WA_TEMPLATES: Array<{ id: string; label: string; build: (project: string) => string }> = [
   {
@@ -70,7 +73,25 @@ const WA_TEMPLATES: Array<{ id: string; label: string; build: (project: string) 
 
 export default function SupportHubPage({ workspace, setWorkspace, onNotify }: Props) {
   const [tab, setTab] = useState<SupportTab>("checklist");
-  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
+  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("simulc_support_checklist_v1");
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("simulc_support_checklist_v1", JSON.stringify(checkedIds));
+    } catch {
+      // ignore storage errors
+    }
+  }, [checkedIds]);
+  const [calcIncomeReais, setCalcIncomeReais] = useState("6500");
+  const [calcPriceReais, setCalcPriceReais] = useState("320000");
+  const [calcItbi, setCalcItbi] = useState(3);
+  const [calcRgi, setCalcRgi] = useState(1.5);
   const [faqQuery, setFaqQuery] = useState("");
   const [standQuery, setStandQuery] = useState("");
 
@@ -239,7 +260,16 @@ export default function SupportHubPage({ workspace, setWorkspace, onNotify }: Pr
           className={`status-pill-btn ${tab === "whatsapp" ? "active" : ""}`}
           onClick={() => setTab("whatsapp")}
         >
-          <MessageSquare size={14} /> WhatsApp Rápido
+          <MessageSquare size={14} /> WhatsApp rápido
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "enquadramento"}
+          className={`status-pill-btn ${tab === "enquadramento" ? "active" : ""}`}
+          onClick={() => setTab("enquadramento")}
+        >
+          <Calculator size={14} /> MCMV & Custos
         </button>
       </div>
 
@@ -411,7 +441,7 @@ export default function SupportHubPage({ workspace, setWorkspace, onNotify }: Pr
             </div>
           ) : (
             <section className="panel catalog-empty">
-              <BookOpenCheck size={20} />
+              <MapPin size={20} />
               <p>Nenhum stand cadastrado ainda. Adicione abaixo os endereços dos stands que você atende.</p>
             </section>
           )}
@@ -561,6 +591,78 @@ export default function SupportHubPage({ workspace, setWorkspace, onNotify }: Pr
           </div>
         </section>
       )}
+
+      {tab === "enquadramento" && (() => {
+        const incomeCents = Math.max(0, Math.round((Number(calcIncomeReais) || 0) * 100));
+        const priceCents = Math.max(0, Math.round((Number(calcPriceReais) || 0) * 100));
+        const bracket = classifyIncomeBracket(incomeCents);
+        const doc = calculateDocumentationEstimate(priceCents, calcItbi, calcRgi);
+        return (
+          <section className="panel support-panel">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">REFERÊNCIA DE MESA</span>
+                <h2>Enquadramento MCMV / SBPE &amp; Custos RJ</h2>
+              </div>
+            </div>
+            <div className="form-grid">
+              <label className="form-field">
+                <span>Renda familiar mensal (R$)</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="100"
+                  value={calcIncomeReais}
+                  onChange={(e) => setCalcIncomeReais(e.target.value)}
+                />
+              </label>
+              <label className="form-field">
+                <span>Valor estimado do imóvel (R$)</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="5000"
+                  value={calcPriceReais}
+                  onChange={(e) => setCalcPriceReais(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="bracket-ref-list" style={{ marginTop: 14 }}>
+              {MCMV_SBPE_BRACKETS.map((b) => {
+                const isMatch = bracket?.id === b.id;
+                return (
+                  <div key={b.id} className={`bracket-ref-item ${isMatch ? "is-active" : ""}`}>
+                    <div>
+                      <strong>{b.label}</strong>
+                      <small>{b.incomeRangeLabel} · {b.typicalQuotaLabel}</small>
+                      <small>{b.note}</small>
+                    </div>
+                    <span>{b.propertyCeilingCents ? `Teto ${formatBRL(b.propertyCeilingCents)}` : "Sem teto"}</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="support-doc-box">
+              <div className="section-heading">
+                <div>
+                  <span className="eyebrow">DOCUMENTAÇÃO ESTIMADA RJ (FORA DO PREÇO)</span>
+                  <h3>ITBI + RGI: {doc.isExemptCampaign ? "Campanha 0%" : formatBRL(doc.totalCents)}</h3>
+                </div>
+              </div>
+              <div className="preset-chips">
+                <button type="button" className={`preset-chip ${calcItbi === 3 && calcRgi === 1.5 ? "accent" : ""}`} onClick={() => { setCalcItbi(3); setCalcRgi(1.5); }}>Padrão RJ (4,5%)</button>
+                <button type="button" className={`preset-chip ${calcItbi === 3 && calcRgi === 0.75 ? "accent" : ""}`} onClick={() => { setCalcItbi(3); setCalcRgi(0.75); }}>1º imóvel SFH (50% RGI)</button>
+                <button type="button" className={`preset-chip ${doc.isExemptCampaign ? "accent" : ""}`} onClick={() => { setCalcItbi(0); setCalcRgi(0); }}>Campanha isento (0%)</button>
+              </div>
+              <div className="doc-summary-line" style={{ marginTop: 10 }}>
+                <span>ITBI ({calcItbi}%): {formatBRL(doc.itbiCents)} + RGI ({calcRgi}%): {formatBRL(doc.rgiCents)}</span>
+                <strong>{formatBRL(doc.totalCents)}</strong>
+              </div>
+              <small className="small-note">Valores meramente orientativos para primeira conversa. Confirme sempre alíquota, subsídio e taxa no GPM Caixa.</small>
+            </div>
+          </section>
+        );
+      })()}
     </div>
   );
 }

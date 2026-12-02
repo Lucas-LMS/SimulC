@@ -6,6 +6,8 @@ import {
   FolderLock,
   FolderOpen,
   Image as ImageIcon,
+  LayoutGrid,
+  List,
   LoaderCircle,
   Lock,
   Play,
@@ -22,6 +24,7 @@ import {
   detectMaterialCategory,
   matchMaterialToProject,
   MATERIAL_CATEGORY_META,
+  normalizeCatalogKey,
   reclassifyMaterials,
   sanitizeExternalDriveUrl,
 } from "../lib/materials";
@@ -98,6 +101,7 @@ export default function MaterialsPage({
   const [categoryFilter, setCategoryFilter] = useState<MaterialCategory | "all">("all");
   const [projectFilter, setProjectFilter] = useState("");
   const [search, setSearch] = useState("");
+  const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
   const [uploadCategory, setUploadCategory] = useState<MaterialCategory | "auto">("auto");
   const [busy, setBusy] = useState(false);
   const [statusText, setStatusText] = useState("");
@@ -635,48 +639,163 @@ export default function MaterialsPage({
         </div>
       </section>
 
-      <div className="catalog-toolbar panel">
-        <div className="search-field catalog-search">
-          <Search size={16} />
-          <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Buscar material por nome ou empreendimento…"
-            aria-label="Buscar na biblioteca privada"
-          />
+      <div className="catalog-toolbar panel materials-toolbar">
+        <div className="materials-category-pills" role="tablist" aria-label="Filtrar por categoria">
+          <button
+            type="button"
+            className={`mode-pill ${categoryFilter === "all" ? "active" : ""}`}
+            onClick={() => setCategoryFilter("all")}
+          >
+            Todas ({materials.length})
+          </button>
+          {CATEGORY_OPTIONS.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              className={`mode-pill ${categoryFilter === cat ? "active" : ""}`}
+              onClick={() => setCategoryFilter(cat)}
+            >
+              {MATERIAL_CATEGORY_META[cat].shortLabel} ({counts[cat]})
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`mode-pill ${projectFilter === "Geral" ? "active" : ""}`}
+            onClick={() => setProjectFilter((current) => (current === "Geral" ? "" : "Geral"))}
+          >
+            Sem empreendimento (Geral)
+          </button>
         </div>
-        <label className="filter-select">
-          <select
-            aria-label="Filtrar por categoria"
-            value={categoryFilter}
-            onChange={(event) => setCategoryFilter(event.target.value as MaterialCategory | "all")}
-          >
-            <option value="all">Todas as categorias ({materials.length})</option>
-            {CATEGORY_OPTIONS.map((cat) => (
-              <option key={cat} value={cat}>
-                {MATERIAL_CATEGORY_META[cat].label} ({counts[cat]})
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="filter-select">
-          <select
-            aria-label="Filtrar por empreendimento"
-            value={projectFilter}
-            onChange={(event) => setProjectFilter(event.target.value)}
-          >
-            <option value="">Todos os empreendimentos</option>
-            {projectOptions.map((proj) => (
-              <option key={proj} value={proj}>
-                {proj}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span className="result-count">{filtered.length} arquivo(s)</span>
+        <div className="materials-toolbar-controls">
+          <div className="search-field catalog-search">
+            <Search size={16} />
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Buscar material por nome ou empreendimento…"
+              aria-label="Buscar na biblioteca privada"
+            />
+          </div>
+          <label className="filter-select">
+            <select
+              aria-label="Filtrar por empreendimento"
+              value={projectFilter}
+              onChange={(event) => setProjectFilter(event.target.value)}
+            >
+              <option value="">Todos os empreendimentos</option>
+              {projectOptions.map((proj) => (
+                <option key={proj} value={proj}>
+                  {proj}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="catalog-view-toggle" role="group" aria-label="Modo de visualização">
+            <button
+              type="button"
+              className={`view-toggle-btn ${viewMode === "grid" ? "active" : ""}`}
+              onClick={() => setViewMode("grid")}
+              title="Visualização em galeria"
+            >
+              <LayoutGrid size={14} /> Galeria
+            </button>
+            <button
+              type="button"
+              className={`view-toggle-btn ${viewMode === "table" ? "active" : ""}`}
+              onClick={() => setViewMode("table")}
+              title="Visualização em tabela"
+            >
+              <List size={14} /> Lista
+            </button>
+          </div>
+          <span className="result-count">{filtered.length} arquivo(s)</span>
+        </div>
       </div>
 
       {filtered.length ? (
+        viewMode === "grid" ? (
+          <div className="materials-gallery-grid">
+            {filtered.map((item) => {
+              const coverUrl =
+                item.projectKey && item.projectKey !== "Geral"
+                  ? projectCovers[normalizeCatalogKey(item.projectKey)]
+                  : undefined;
+              const isVideo = item.category === "videos";
+              return (
+                <article key={item.id} className="panel material-gallery-card">
+                  <button
+                    type="button"
+                    className={`material-card-thumb ${isVideo ? "is-video" : ""}`}
+                    disabled={openingId === item.id}
+                    onClick={() => void openMaterial(item)}
+                  >
+                    {coverUrl && !isVideo ? (
+                      <img src={coverUrl} alt={item.name} loading="lazy" />
+                    ) : (
+                      <div className="material-thumb-placeholder">
+                        {isVideo ? <Film size={26} /> : item.mimeType.startsWith("image/") ? <ImageIcon size={24} /> : <FileText size={24} />}
+                      </div>
+                    )}
+                    <span className={`governance-pill material-thumb-badge ${isVideo ? "tone-promo" : "tone-neutral"}`}>
+                      {isVideo && <Play size={10} />}
+                      {MATERIAL_CATEGORY_META[item.category].shortLabel}
+                    </span>
+                    {isVideo && (
+                      <span className="material-play-overlay" aria-hidden="true">
+                        <Play size={18} />
+                      </span>
+                    )}
+                  </button>
+                  <div className="material-card-body">
+                    <strong title={item.name}>{item.name}</strong>
+                    <small>
+                      {item.storagePath.startsWith("local:") ? "Pasta local" : "Nuvem"} ·{" "}
+                      {item.sizeBytes > 0 ? bytesLabel(item.sizeBytes) : "—"} ·{" "}
+                      {new Date(item.uploadedAt).toLocaleDateString("pt-BR")}
+                    </small>
+                    <select
+                      aria-label={`Empreendimento de ${item.name}`}
+                      className="material-project-select"
+                      value={item.projectKey}
+                      onChange={(event) => updateProjectKey(item.id, event.target.value)}
+                    >
+                      {projectOptions.map((proj) => (
+                        <option key={proj} value={proj}>
+                          {proj}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="material-card-actions">
+                    <button
+                      type="button"
+                      className="button button-quiet button-small"
+                      disabled={openingId === item.id}
+                      onClick={() => void openMaterial(item)}
+                    >
+                      {openingId === item.id ? (
+                        <LoaderCircle size={13} className="spin" />
+                      ) : isVideo ? (
+                        <Play size={13} />
+                      ) : (
+                        <FileText size={13} />
+                      )}
+                      {isVideo ? "Assistir" : "Abrir"}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button danger-quiet"
+                      aria-label={`Remover ${item.name}`}
+                      onClick={() => void removeMaterial(item)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        ) : (
         <div className="panel catalog-table-panel">
           <div className="compare-table-wrap">
             <table className="compare-table catalog-list-table">
@@ -753,6 +872,7 @@ export default function MaterialsPage({
             </table>
           </div>
         </div>
+        )
       ) : (
         <section className="panel catalog-empty">
           <FolderLock size={20} />

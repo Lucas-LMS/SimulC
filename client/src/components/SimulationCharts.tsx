@@ -176,6 +176,7 @@ export interface CashflowTimelineProps {
 
 export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelineProps) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
   const [includeAct, setIncludeAct] = useState(false);
 
   const bars = useMemo(() => {
@@ -235,7 +236,16 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
 
   if (!bars.length || !scenario) return null;
 
-  const maxTotal = Math.max(...bars.map((b) => b.totalCents), 1);
+  const nonActMax = Math.max(
+    ...bars.filter((b) => b.actCents === 0).map((b) => b.totalCents),
+    1,
+  );
+  const rawMaxTotal = Math.max(...bars.map((b) => b.totalCents), 1);
+  // Evita que um Ato muito alto achate todas as barras mensais/anuais quando incluído
+  const maxTotal =
+    includeAct && rawMaxTotal > nonActMax * 2.4
+      ? Math.round(nonActMax * 2.4)
+      : rawMaxTotal;
   const chartW = 540;
   const chartH = 152;
   const padL = 48;
@@ -249,10 +259,11 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
 
   const regularY =
     scenario.regularMonthlyCents !== null
-      ? padT + plotH - (scenario.regularMonthlyCents / maxTotal) * plotH
+      ? padT + plotH - Math.min(1, scenario.regularMonthlyCents / maxTotal) * plotH
       : null;
 
-  const activeBar = hoveredIdx !== null ? bars[hoveredIdx] : null;
+  const inspectIdx = hoveredIdx ?? pinnedIdx;
+  const activeBar = inspectIdx !== null ? bars[inspectIdx] : null;
   const labelInterval = Math.max(1, Math.ceil(bars.length / 5));
 
   const formatAxisK = (cents: number) => {
@@ -318,10 +329,11 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
         {bars.map((bar, idx) => {
           const cx = padL + idx * step + step / 2;
           const x = cx - barW / 2;
-          const isHovered = hoveredIdx === idx;
-          const actH = (bar.actCents / maxTotal) * plotH;
-          const monthlyH = (bar.monthlyCents / maxTotal) * plotH;
-          const annualH = (bar.annualCents / maxTotal) * plotH;
+          const isHovered = inspectIdx === idx;
+          const actCapped = bar.actCents > maxTotal;
+          const actH = (Math.min(bar.actCents, maxTotal) / maxTotal) * plotH;
+          const monthlyH = (Math.min(bar.monthlyCents, maxTotal) / maxTotal) * plotH;
+          const annualH = (Math.min(bar.annualCents, Math.max(0, maxTotal - bar.monthlyCents)) / maxTotal) * plotH;
 
           const baseBottom = padT + plotH;
           const actY = baseBottom - actH;
@@ -336,9 +348,15 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
               className={`timeline-bar-group ${isHovered ? "hovered" : ""}`}
               onMouseEnter={() => setHoveredIdx(idx)}
               onMouseLeave={() => setHoveredIdx(null)}
+              onClick={() => setPinnedIdx((current) => (current === idx ? null : idx))}
             >
               {bar.actCents > 0 && (
-                <rect x={x} y={actY} width={barW} height={Math.max(1, actH)} rx="2.5" fill="var(--chart-act)" />
+                <>
+                  <rect x={x} y={actY} width={barW} height={Math.max(1, actH)} rx="2.5" fill="var(--chart-act)" />
+                  {actCapped && (
+                    <line x1={x - 1} y1={actY + 5} x2={x + barW + 1} y2={actY + 2} stroke="var(--bg-panel, #fff)" strokeWidth="2" />
+                  )}
+                </>
               )}
               {bar.monthlyCents > 0 && (
                 <rect x={x} y={monthlyY} width={barW} height={Math.max(1, monthlyH)} rx="2" fill="var(--chart-monthly)" />
