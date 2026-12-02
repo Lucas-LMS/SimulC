@@ -11,6 +11,7 @@ import {
   EyeOff,
   FileSpreadsheet,
   FileText,
+  Film,
   FolderOpen,
   Home as HomeIcon,
   Layers,
@@ -184,6 +185,9 @@ export default function CatalogPage({
   const [priceBand, setPriceBand] = useState<PriceBand>("all");
   const [onlyWithMaterials, setOnlyWithMaterials] = useState(false);
   const [onlyPromo, setOnlyPromo] = useState(false);
+  const [colorByRegion, setColorByRegion] = useState(true);
+  const [expandedCardProjects, setExpandedCardProjects] = useState<Record<string, boolean>>({});
+  const [visibleProjectsLimit, setVisibleProjectsLimit] = useState(12);
   const [showPromoModal, setShowPromoModal] = useState(false);
   const [viewMode, setViewMode] = useState<CatalogViewMode>("projects");
   const [sortBy, setSortBy] = useState<SortKey>("project");
@@ -369,6 +373,57 @@ export default function CatalogPage({
 
   const deliveryYearOptions = useMemo(() => presentDeliveryYears(workspace.portfolio), [workspace.portfolio]);
   const typologyOptions = useMemo(() => presentTypologyClasses(workspace.portfolio), [workspace.portfolio]);
+
+  // Contagem cruzada dinâmica nos pills de Região e Planta (padrão Cury Vendas Rio)
+  const regionProjectCounts = useMemo(() => {
+    const counts = new Map<CatalogRegion, Set<string>>();
+    for (const r of CATALOG_REGIONS) counts.set(r, new Set());
+    const query = search.trim().toLocaleLowerCase("pt-BR");
+    const base = filterCatalog(workspace.portfolio, {
+      project: projectFilter,
+      year: yearFilter || undefined,
+      typology: typologyFilter || undefined,
+    });
+    for (const unit of base) {
+      if (!showInactive && unit.active === false) continue;
+      if (query && !`${unit.project} ${unit.neighborhood} ${unit.typology} ${unit.deliveryText}`.toLocaleLowerCase("pt-BR").includes(query)) continue;
+      if (!matchesPriceBand(unitPrice(unit), priceBand)) continue;
+      if (onlyPromo && !isUnitPromotional(unit)) continue;
+      if (onlyWithMaterials && !(materialsByProjectKey.get(unit.project.trim())?.length ?? 0)) continue;
+      counts.get(classifyRegion(unit))?.add(unit.project.trim());
+    }
+    return counts;
+  }, [workspace.portfolio, search, projectFilter, yearFilter, typologyFilter, showInactive, priceBand, onlyPromo, onlyWithMaterials, materialsByProjectKey]);
+
+  const typologyProjectCounts = useMemo(() => {
+    const counts = new Map<TypologyClass, Set<string>>();
+    for (const t of typologyOptions) counts.set(t, new Set());
+    const query = search.trim().toLocaleLowerCase("pt-BR");
+    const base = filterCatalog(workspace.portfolio, {
+      project: projectFilter,
+      year: yearFilter || undefined,
+      region: region || undefined,
+    });
+    for (const unit of base) {
+      if (!showInactive && unit.active === false) continue;
+      if (query && !`${unit.project} ${unit.neighborhood} ${unit.typology} ${unit.deliveryText}`.toLocaleLowerCase("pt-BR").includes(query)) continue;
+      if (!matchesPriceBand(unitPrice(unit), priceBand)) continue;
+      if (onlyPromo && !isUnitPromotional(unit)) continue;
+      if (onlyWithMaterials && !(materialsByProjectKey.get(unit.project.trim())?.length ?? 0)) continue;
+      for (const t of typologyOptions) {
+        if (filterCatalog([unit], { typology: t }).length > 0) {
+          counts.get(t)?.add(unit.project.trim());
+        }
+      }
+    }
+    return counts;
+  }, [workspace.portfolio, typologyOptions, search, projectFilter, yearFilter, region, showInactive, priceBand, onlyPromo, onlyWithMaterials, materialsByProjectKey]);
+
+  const visibleProjectGroups = useMemo(() => {
+    if (hasActiveFilters) return projectGroups;
+    return projectGroups.slice(0, visibleProjectsLimit);
+  }, [projectGroups, hasActiveFilters, visibleProjectsLimit]);
+
   const compared = compareIds
     .map((id) => workspace.portfolio.find((unit) => unit.id === id))
     .filter((unit): unit is PortfolioUnit => Boolean(unit));
@@ -605,16 +660,19 @@ export default function CatalogPage({
             >
               Todas as regiões
             </button>
-            {CATALOG_REGIONS.map((value) => (
-              <button
-                key={value}
-                type="button"
-                className={`catalog-filter-chip ${region === value ? "active" : ""}`}
-                onClick={() => setRegion(region === value ? "" : value)}
-              >
-                {value}
-              </button>
-            ))}
+            {CATALOG_REGIONS.map((value) => {
+              const qty = regionProjectCounts.get(value)?.size ?? 0;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  className={`catalog-filter-chip ${region === value ? "active" : ""}`}
+                  onClick={() => setRegion(region === value ? "" : value)}
+                >
+                  {value} <span className="chip-count">{qty}</span>
+                </button>
+              );
+            })}
           </div>
 
           <div className="catalog-chip-row" role="group" aria-label="Filtrar por tipologia e faixa de preço">
@@ -625,16 +683,19 @@ export default function CatalogPage({
             >
               Todas as plantas
             </button>
-            {typologyOptions.map((value) => (
-              <button
-                key={value}
-                type="button"
-                className={`catalog-filter-chip subtle ${typologyFilter === value ? "active" : ""}`}
-                onClick={() => setTypologyFilter(typologyFilter === value ? "" : value)}
-              >
-                {value}
-              </button>
-            ))}
+            {typologyOptions.map((value) => {
+              const qty = typologyProjectCounts.get(value)?.size ?? 0;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  className={`catalog-filter-chip subtle ${typologyFilter === value ? "active" : ""}`}
+                  onClick={() => setTypologyFilter(typologyFilter === value ? "" : value)}
+                >
+                  {value} <span className="chip-count">{qty}</span>
+                </button>
+              );
+            })}
             <span className="chip-divider" aria-hidden="true" />
             {(
               [
@@ -683,6 +744,10 @@ export default function CatalogPage({
             <label className="check-field compact-check">
               <input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />
               <span>Mostrar inativas</span>
+            </label>
+            <label className="check-field compact-check">
+              <input type="checkbox" checked={colorByRegion} onChange={(event) => setColorByRegion(event.target.checked)} />
+              <span>Cores por região</span>
             </label>
             {hasActiveFilters && (
               <button type="button" className="text-button" onClick={clearFilters}>
@@ -807,19 +872,23 @@ export default function CatalogPage({
                 onSimulate={onSimulate}
               />
             ) : viewMode === "projects" ? (
+              <>
               <div className="project-showcase-grid">
-                {projectGroups.map((group) => {
+                {visibleProjectGroups.map((group) => {
                   const projectMaterials = onOpenMaterial ? materialsByProjectKey.get(group.project) ?? [] : [];
                   const tabelaMat = projectMaterials.find((m) => m.category === "tabelas");
                   const masterplanMat = projectMaterials.find((m) => m.category === "masterplans");
                   const bookMat = projectMaterials.find((m) => m.category === "books");
+                  const videoMat = projectMaterials.find((m) => m.category === "videos");
                   const leadUnit = group.units.find((u) => u.active !== false) ?? group.units[0];
                   const coverUrl = projectCovers?.[normalizeCatalogKey(group.project)];
+                  const isCardExpanded = Boolean(expandedCardProjects[group.project]);
+                  const visibleCardUnits = isCardExpanded ? group.units : group.units.slice(0, 3);
 
                   return (
                     <article
                       key={group.project}
-                      className={`project-showcase-card panel ${group.hasInactiveOnly ? "inactive" : ""}`}
+                      className={`project-showcase-card panel ${colorByRegion ? `accent-${regionToneClass(group.region)}` : ""} ${group.hasInactiveOnly ? "inactive" : ""}`}
                     >
                       <div
                         className={`project-card-banner ${regionToneClass(group.region)} ${coverUrl ? "with-cover" : ""}`}
@@ -918,7 +987,7 @@ export default function CatalogPage({
                         )}
 
                         <div className="project-mini-table" aria-label={`Tipologias de ${group.project}`}>
-                          {group.units.slice(0, 3).map((u) => {
+                          {visibleCardUnits.map((u) => {
                             const sub = formatUnitCompactSubtitle(u);
                             return (
                               <button
@@ -940,9 +1009,16 @@ export default function CatalogPage({
                             <button
                               type="button"
                               className="project-mini-more"
-                              onClick={() => setSelectedProjectName(group.project)}
+                              onClick={() =>
+                                setExpandedCardProjects((cur) => ({
+                                  ...cur,
+                                  [group.project]: !cur[group.project],
+                                }))
+                              }
                             >
-                              + {group.units.length - 3} outra(s) opção(ões) neste empreendimento
+                              {isCardExpanded
+                                ? "Recolher opções"
+                                : `+ Ver todas as ${group.units.length} opções neste card`}
                             </button>
                           )}
                         </div>
@@ -979,6 +1055,16 @@ export default function CatalogPage({
                                 <BookOpen size={12} /> Book
                               </button>
                             )}
+                            {videoMat && (
+                              <button
+                                type="button"
+                                className="material-chip-btn material-chip-video"
+                                title={`Assistir vídeo: ${videoMat.name}`}
+                                onClick={() => onOpenMaterial(videoMat)}
+                              >
+                                <Film size={12} /> Vídeo
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1004,6 +1090,18 @@ export default function CatalogPage({
                   );
                 })}
               </div>
+              {!hasActiveFilters && projectGroups.length > visibleProjectsLimit && (
+                <div className="catalog-load-more">
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={() => setVisibleProjectsLimit((cur) => cur + 12)}
+                  >
+                    Ver mais empreendimentos ({projectGroups.length - visibleProjectsLimit} restantes)
+                  </button>
+                </div>
+              )}
+              </>
             ) : viewMode === "list" ? (
               <div className="panel catalog-table-panel">
                 <div className="compare-table-wrap">
@@ -1557,6 +1655,8 @@ export default function CatalogPage({
                                 <FileSpreadsheet size={16} />
                               ) : mat.category === "masterplans" ? (
                                 <Layers size={16} />
+                              ) : mat.category === "videos" ? (
+                                <Film size={16} />
                               ) : (
                                 <BookOpen size={16} />
                               )}

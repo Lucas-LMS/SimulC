@@ -2,11 +2,13 @@ import { useMemo, useRef, useState } from "react";
 import {
   ExternalLink,
   FileText,
+  Film,
   FolderLock,
   FolderOpen,
   Image as ImageIcon,
   LoaderCircle,
   Lock,
+  Play,
   RefreshCw,
   Search,
   Trash2,
@@ -40,6 +42,7 @@ interface Props {
   onLogin: () => void;
   projectCovers?: Record<string, string>;
   onCoversUpdated?: () => void;
+  onOpenMaterial?: (item: PrivateMaterialItem) => void;
   onNotify: (toast: AppToast) => void;
 }
 
@@ -49,15 +52,18 @@ interface DirectoryHandleLike {
   values: () => AsyncIterable<LocalFileHandleLike | DirectoryHandleLike>;
 }
 
-const ALLOWED_EXT_RE = /\.(pdf|jpe?g|png|webp)$/i;
+const ALLOWED_EXT_RE = /\.(pdf|jpe?g|png|webp|mp4|mov|webm|m4v)$/i;
 const IGNORED_DIR_RE = /\b(crm|leads?|cliente|backup|old|lixo)\b/i;
+const MAX_DIRECT_COPY_BYTES = 50 * 1024 * 1024;
 
 const bytesLabel = (bytes: number) =>
   bytes < 1024 * 1024
     ? `${Math.max(1, Math.round(bytes / 1024))} KB`
-    : `${(bytes / 1024 / 1024).toFixed(1).replace(".", ",")} MB`;
+    : bytes >= 1024 * 1024 * 1024
+      ? `${(bytes / 1024 / 1024 / 1024).toFixed(2).replace(".", ",")} GB`
+      : `${(bytes / 1024 / 1024).toFixed(1).replace(".", ",")} MB`;
 
-const CATEGORY_OPTIONS: MaterialCategory[] = ["tabelas", "masterplans", "books", "outros"];
+const CATEGORY_OPTIONS: MaterialCategory[] = ["tabelas", "masterplans", "books", "videos", "outros"];
 
 async function walkDirectoryHandles(
   dirHandle: DirectoryHandleLike,
@@ -85,6 +91,7 @@ export default function MaterialsPage({
   cloudUser,
   projectCovers = {},
   onCoversUpdated,
+  onOpenMaterial,
   onNotify,
 }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -99,6 +106,7 @@ export default function MaterialsPage({
   const [booksUrl, setBooksUrl] = useState(workspace.driveLinks?.booksUrl ?? "");
   const [tabelasUrl, setTabelasUrl] = useState(workspace.driveLinks?.tabelasUrl ?? "");
   const [masterplansUrl, setMasterplansUrl] = useState(workspace.driveLinks?.masterplansUrl ?? "");
+  const [videosUrl, setVideosUrl] = useState(workspace.driveLinks?.videosUrl ?? "");
 
   const supportsDirectoryPicker = typeof window !== "undefined" && "showDirectoryPicker" in window;
   const materials = workspace.materials ?? [];
@@ -108,7 +116,7 @@ export default function MaterialsPage({
   );
 
   const counts = useMemo(() => {
-    const map: Record<MaterialCategory, number> = { tabelas: 0, masterplans: 0, books: 0, outros: 0 };
+    const map: Record<MaterialCategory, number> = { tabelas: 0, masterplans: 0, books: 0, videos: 0, outros: 0 };
     for (const item of materials) map[item.category] += 1;
     return map;
   }, [materials]);
@@ -162,7 +170,15 @@ export default function MaterialsPage({
 
         setStatusText(`Indexando ${i + 1}/${found.length}: ${handle.name}…`);
         let sizeBytes = 0;
-        let mimeType = handle.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg";
+        let mimeType = handle.name.toLowerCase().endsWith(".pdf")
+          ? "application/pdf"
+          : /\.(mp4|m4v)$/i.test(handle.name)
+            ? "video/mp4"
+            : /\.webm$/i.test(handle.name)
+              ? "video/webm"
+              : /\.mov$/i.test(handle.name)
+                ? "video/quicktime"
+                : "image/jpeg";
         try {
           const file = await handle.getFile();
           sizeBytes = file.size;
@@ -218,15 +234,25 @@ export default function MaterialsPage({
     if (!fileList?.length) return;
     const files = Array.from(fileList).filter((file) => ALLOWED_EXT_RE.test(file.name));
     if (!files.length) {
-      onNotify({ kind: "error", text: "Selecione apenas arquivos PDF, JPG, PNG ou WebP." });
+      onNotify({ kind: "error", text: "Selecione apenas arquivos PDF, imagem ou vídeo (MP4, MOV, WebM)." });
+      return;
+    }
+    const oversized = files.filter((file) => file.size > MAX_DIRECT_COPY_BYTES);
+    const smallFiles = files.filter((file) => file.size <= MAX_DIRECT_COPY_BYTES);
+    if (!smallFiles.length && oversized.length) {
+      onNotify({
+        kind: "info",
+        text: "Vídeos grandes (>50 MB) devem ser adicionados via 'Vincular pasta local' para rodar direto do disco sem ocupar espaço no navegador.",
+      });
+      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
     setBusy(true);
-    setStatusText(`Salvando ${files.length} arquivo(s) localmente no navegador…`);
+    setStatusText(`Salvando ${smallFiles.length} arquivo(s) localmente no navegador…`);
     try {
       const newItems: PrivateMaterialItem[] = [];
       const entries: Array<{ id: string; entry: StoredMaterialEntry }> = [];
-      for (const file of files) {
+      for (const file of smallFiles) {
         const id = createId("mat");
         const category = uploadCategory === "auto" ? detectMaterialCategory(file.name) : uploadCategory;
         entries.push({ id, entry: file });
@@ -237,7 +263,7 @@ export default function MaterialsPage({
           projectKey: matchMaterialToProject(file.name, workspace.portfolio),
           storagePath: `local:${id}`,
           sizeBytes: file.size,
-          mimeType: file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg"),
+          mimeType: file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "video/mp4"),
           uploadedAt: new Date().toISOString(),
         });
       }
@@ -249,7 +275,12 @@ export default function MaterialsPage({
       }));
       const createdCovers = await extractCoversFromLocalMaterials(merged, projectCovers, setStatusText);
       if (Object.keys(createdCovers).length) onCoversUpdated?.();
-      onNotify({ kind: "success", text: `${newItems.length} arquivo(s) adicionado(s) à biblioteca local.` });
+      onNotify({
+        kind: "success",
+        text: oversized.length
+          ? `${newItems.length} arquivo(s) salvo(s); ${oversized.length} vídeo(s) >50 MB ignorado(s) (use 'Vincular pasta local').`
+          : `${newItems.length} arquivo(s) adicionado(s) à biblioteca local.`,
+      });
     } catch (error) {
       onNotify({
         kind: "error",
@@ -265,11 +296,16 @@ export default function MaterialsPage({
   const fallbackDriveUrlFor = (category: MaterialCategory): string | undefined => {
     if (category === "books") return workspace.driveLinks?.booksUrl;
     if (category === "masterplans") return workspace.driveLinks?.masterplansUrl;
+    if (category === "videos") return workspace.driveLinks?.videosUrl;
     if (category === "tabelas") return workspace.driveLinks?.tabelasUrl;
     return workspace.driveLinks?.tabelasUrl ?? workspace.driveLinks?.booksUrl;
   };
 
   const openMaterial = async (item: PrivateMaterialItem) => {
+    if (onOpenMaterial) {
+      onOpenMaterial(item);
+      return;
+    }
     setOpeningId(item.id);
     try {
       if (item.storagePath.startsWith("local:")) {
@@ -377,6 +413,7 @@ export default function MaterialsPage({
       ...(sanitizeExternalDriveUrl(booksUrl) ? { booksUrl: sanitizeExternalDriveUrl(booksUrl) } : {}),
       ...(sanitizeExternalDriveUrl(tabelasUrl) ? { tabelasUrl: sanitizeExternalDriveUrl(tabelasUrl) } : {}),
       ...(sanitizeExternalDriveUrl(masterplansUrl) ? { masterplansUrl: sanitizeExternalDriveUrl(masterplansUrl) } : {}),
+      ...(sanitizeExternalDriveUrl(videosUrl) ? { videosUrl: sanitizeExternalDriveUrl(videosUrl) } : {}),
     };
     setWorkspace((current) => ({
       ...current,
@@ -390,10 +427,12 @@ export default function MaterialsPage({
       <div className="page-heading page-heading-row">
         <div>
           <div className="eyebrow">BIBLIOTECA PRIVADA · 100% GRATUITA (PLANO SPARK)</div>
-          <h1>Books, Masterplans e Tabelas</h1>
+          <h1>
+            Books, Masterplans, Tabelas <em>e Vídeos</em>
+          </h1>
           <p>
-            No PC, vincule suas pastas locais sem fazer upload nem mudar de plano no Firebase. No celular, use seus
-            atalhos privados do Google Drive sincronizados na sua conta Google.
+            No PC, vincule suas pastas locais direto do disco (inclusive vídeos MP4 em alta sem copiar nem ocupar o
+            navegador). No celular, use seus atalhos privados do Google Drive sincronizados na conta Google.
           </p>
         </div>
       </div>
@@ -424,6 +463,7 @@ export default function MaterialsPage({
               <option value="books">Books</option>
               <option value="masterplans">Masterplans</option>
               <option value="tabelas">Tabelas e Campanhas</option>
+              <option value="videos">Vídeos</option>
               <option value="outros">Outros materiais</option>
             </select>
           </label>
@@ -443,7 +483,7 @@ export default function MaterialsPage({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="application/pdf,image/jpeg,image/png,image/webp,.pdf"
+                accept="application/pdf,image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm,.pdf,.mp4,.mov,.webm,.m4v"
                 multiple
                 hidden
                 onChange={(event) => void addLocalFiles(event.target.files)}
@@ -571,6 +611,27 @@ export default function MaterialsPage({
               )}
             </div>
           </label>
+          <label className="form-field">
+            <span>Pasta de Vídeos (HTTPS)</span>
+            <div className="drive-input-row">
+              <input
+                type="url"
+                value={videosUrl}
+                onChange={(e) => setVideosUrl(e.target.value)}
+                placeholder="https://drive.google.com/drive/folders/..."
+              />
+              {workspace.driveLinks?.videosUrl && (
+                <a
+                  className="button button-quiet button-small"
+                  href={workspace.driveLinks.videosUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Abrir <ExternalLink size={13} />
+                </a>
+              )}
+            </div>
+          </label>
         </div>
       </section>
 
@@ -632,7 +693,8 @@ export default function MaterialsPage({
                 {filtered.map((item) => (
                   <tr key={item.id}>
                     <td>
-                      <span className="governance-pill tone-neutral">
+                      <span className={`governance-pill ${item.category === "videos" ? "tone-promo" : "tone-neutral"}`}>
+                        {item.category === "videos" && <Film size={11} />}
                         {MATERIAL_CATEGORY_META[item.category].shortLabel}
                       </span>
                     </td>
@@ -666,8 +728,14 @@ export default function MaterialsPage({
                           disabled={openingId === item.id}
                           onClick={() => void openMaterial(item)}
                         >
-                          {openingId === item.id ? <LoaderCircle size={13} className="spin" /> : <FileText size={13} />}
-                          Abrir
+                          {openingId === item.id ? (
+                            <LoaderCircle size={13} className="spin" />
+                          ) : item.category === "videos" ? (
+                            <Play size={13} />
+                          ) : (
+                            <FileText size={13} />
+                          )}
+                          {item.category === "videos" ? "Assistir" : "Abrir"}
                         </button>
                         <button
                           type="button"

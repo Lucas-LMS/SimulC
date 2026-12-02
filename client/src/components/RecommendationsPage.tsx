@@ -457,10 +457,16 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                               ? `${unit.deliveryYear} · mês a confirmar`
                               : "A confirmar";
                         return (
-                          <article className={`recommendation-option ${isFav ? "is-favorite" : ""}`} key={unit.id}>
+                          <article
+                            className={`recommendation-option ${isFav ? "is-favorite" : ""} ${index < 3 ? "is-top-pick" : ""}`}
+                            key={unit.id}
+                          >
                             <div className="recommendation-option-top">
                               <span className="recommendation-rank">{String(index + 1).padStart(2, "0")}</span>
-                              <span className="recommendation-score">Índice {formatNumber(score, 0)}%</span>
+                              <span className="recommendation-score">
+                                {index === 0 ? "1ª Escolha · " : index === 1 ? "2ª Escolha · " : index === 2 ? "3ª Escolha · " : ""}
+                                Índice {formatNumber(score, 0)}%
+                              </span>
                               <span
                                 className={`recommendation-fit ${financeScore >= 70 ? "good" : financeScore < 40 ? "review" : "neutral"}`}
                               >

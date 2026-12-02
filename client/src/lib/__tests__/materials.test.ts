@@ -203,4 +203,46 @@ describe("materials (Camada 2 - Biblioteca Privada)", () => {
     expect(rows[1].parking).toBe(false);
     expect(rows[1].deliveryYear).toBe(2028);
   });
+
+  it("matches Cury video filenames accurately to portfolio projects", () => {
+    const expectedMatches: Array<[string, string]> = [
+      ["1 - Nova_Leopoldina_Ramos_Alta.mp4", "Nova Leopoldina - Ramos"],
+      ["1 - Vídeo do Produto ORLA CENTRAL.mp4", "Orla Central"],
+      ["2 Filme_Ivone_Lara.mp4", "Ivone Lara"],
+      ["2. Luzes do Rio CANDEEIRO.mp4", "Luzes - Candeeiro"],
+      ["4. Residencial Cartola (Produto).mp4", "Cartola I"],
+      ["VÍDEO 1_Filme Cartola 2 (2).mp4", "Cartola II"],
+      ["Alta - CURY-FAROL-DA-GUANABARA_FINAL.mp4", "Farol da Guanabara"],
+      ["Cachambi1MasterColorb.mp4", "Trendy Cachambi"],
+      ["Ciata - Filme Produto - FINAL.mp4", "Ciata Residencial"],
+      ["FILME AMERICAS 19.mp4", "Americas 19"],
+      ["FINAL_CURY-PARQUE-PIEDADE-AQUARELA_ALTA.mp4", "Parque Piedade - Condomínio Aquarela"],
+      ["FINAL_Filme_Luzes_Lamparina_ALTA_ (2).mp4", "Luzes - Lamparina 1 e 2"],
+      ["Film_Cury_Pixinguinha ROSA_ALTA.mp4", "Pixinguinha Rosa"],
+      ["Filme Produto Connect Bonsucesso_FullHD (2).mp4", "Connect Bonsucesso"],
+      ["Filme-QuintadoBispo(Final).mp4", "Residencial Quinta do Bispo"],
+      ["Filme_Erê_1920x1080_Final.mp4", "Erê"],
+      ["Final - Nova Norte_Raizes.mp4", "Nova Norte Raízes"],
+      ["Heitor dos Prazeres - Colombina (Final).mp4", "Heitor dos Prazeres - Colombina"],
+      ["MY JPA STYLE - Filme Meeting.mp4", "Residencial My Jacarepaguá - Style"],
+      ["Nova Norte - Ginga - FINAL.mp4", "Nova Norte Ginga"],
+      ["Nova Olaria - Filme Produto - FINAL.mp4", "Nova Olaria 1 e 2"],
+      ["NovaNorte(Samba)-FilmeProduto_Final (2).mp4", "Nova Norte Samba"],
+      ["Orla - Praia do Pontal_Em alta.mp4", "Orla Recreio - Condomínio Praia do Pontal"],
+      ["VIdeo_MY-JPA-Mood_final.mp4", "Residencial My Jacarepaguá - Mood"],
+      ["Video_Metropolitan Dream_Alta.mp4", "Metropolitan Dream"],
+      ["Video_ResidencialPortoMaravilha_V8 (1).mp4", "Residencial Porto Maravilha"],
+      ["Vídeo The Pier - FINAL.mp4", "The Pier"],
+      ["_Video-V6 MY JPA LIFE.mp4", "Residencial My Jacarepaguá - Life"],
+      ["caminhosdaguanabara_final.mp4", "Caminhos da Guanabara"],
+      ["v1_Arcos do Porto - R00.mp4", "Arcos do Porto"],
+    ];
+
+    for (const [fileName, expectedProject] of expectedMatches) {
+      expect(detectMaterialCategory(fileName)).toBe("videos");
+      expect(matchMaterialToProject(fileName, initialPortfolio), fileName).toBe(expectedProject);
+    }
+    expect(inferMaterialMimeType("FILME AMERICAS 19.mp4", "")).toBe("video/mp4");
+    expect(inferMaterialMimeType("tour.mov", "application/octet-stream")).toBe("video/quicktime");
+  });
 });

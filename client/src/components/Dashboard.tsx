@@ -25,12 +25,14 @@ import {
   SIMULATION_STATUS_ORDER,
 } from "../lib/insights";
 import { summarizeCatalogGovernance } from "../lib/catalogGovernance";
+import { isParkingOnlyUnit, isUnitPromotional, unitBasePrice, unitPricePerM2Cents } from "../lib/catalogGroups";
 import { formatBRL } from "../lib/money";
 
 interface Props {
   workspace: WorkspaceData;
   onNavigate: (page: PageKey) => void;
   onNewSimulation: () => void;
+  onSimulateUnit?: (propertyId: string) => void;
   onLoadSimulation: (simulation: SimulationRecord) => void;
   onDuplicateSimulation: (simulation: SimulationRecord) => void;
   onDeleteSimulation: (simulationId: string) => void;
@@ -58,6 +60,7 @@ export default function Dashboard({
   workspace,
   onNavigate,
   onNewSimulation,
+  onSimulateUnit,
   onLoadSimulation,
   onDuplicateSimulation,
   onDeleteSimulation,
@@ -174,6 +177,32 @@ export default function Dashboard({
   const visibleSimulations = showAll ? filteredSimulations : filteredSimulations.slice(0, 8);
   const currentDate = useMemo(() => weekdayFormatter.format(new Date()), []);
   const funnelTotal = Math.max(1, (showDrafts ? workspace.simulations : manualSimulations).length);
+
+  const catalogHighlights = useMemo(() => {
+    const residential = workspace.portfolio.filter((u) => u.active !== false && !isParkingOnlyUnit(u));
+    const promo = [...residential]
+      .filter((u) => isUnitPromotional(u) && unitBasePrice(u) !== null)
+      .sort((a, b) => (unitBasePrice(a) ?? Infinity) - (unitBasePrice(b) ?? Infinity))[0];
+    const bestM2 = [...residential]
+      .filter((u) => unitPricePerM2Cents(u) !== null)
+      .sort((a, b) => (unitPricePerM2Cents(a) ?? Infinity) - (unitPricePerM2Cents(b) ?? Infinity))[0];
+    const ready = [...residential]
+      .filter((u) => /pronto/i.test(u.deliveryText) && unitBasePrice(u) !== null)
+      .sort((a, b) => (unitBasePrice(a) ?? Infinity) - (unitBasePrice(b) ?? Infinity))[0];
+    const launch = [...residential]
+      .filter((u) => (u.deliveryYear ?? 0) >= 2029 && unitBasePrice(u) !== null)
+      .sort((a, b) => (unitBasePrice(a) ?? Infinity) - (unitBasePrice(b) ?? Infinity))[0];
+
+    const cards: Array<{ tag: string; unit: typeof residential[number]; sub: string }> = [];
+    if (promo) cards.push({ tag: "OFERTA PROMO", unit: promo, sub: promo.typology });
+    if (bestM2 && bestM2.id !== promo?.id) {
+      const m2 = unitPricePerM2Cents(bestM2);
+      cards.push({ tag: "MENOR R$/M²", unit: bestM2, sub: m2 ? `${formatBRL(m2)}/m² · ${bestM2.typology}` : bestM2.typology });
+    }
+    if (ready) cards.push({ tag: "PRONTO P/ MORAR", unit: ready, sub: ready.typology });
+    if (launch) cards.push({ tag: "FLUXO LONGO", unit: launch, sub: `${launch.deliveryText} · ${launch.typology}` });
+    return cards.slice(0, 4);
+  }, [workspace.portfolio]);
 
   const clientName = (id: string) => clientById.get(id)?.name || "Cliente sem identificação";
   const propertyLabel = (id: string) => {
@@ -297,6 +326,41 @@ export default function Dashboard({
           </small>
         </button>
       </section>
+
+      {catalogHighlights.length > 0 && (
+        <section className="dashboard-highlights" aria-label="Destaques da base para atendimento rápido">
+          <div className="dashboard-highlights-head">
+            <div>
+              <span className="eyebrow">VITRINE RÁPIDA · CLIQUE PARA SIMULAR</span>
+              <h2>Destaques da base</h2>
+            </div>
+            <button type="button" className="text-button" onClick={() => onNavigate("catalogo")}>
+              Ver todos os empreendimentos <ArrowRight size={14} />
+            </button>
+          </div>
+          <div className="dashboard-highlights-grid">
+            {catalogHighlights.map(({ tag, unit, sub }) => {
+              const price = unitBasePrice(unit);
+              return (
+                <button
+                  key={`${tag}-${unit.id}`}
+                  type="button"
+                  className="panel highlight-quick-card"
+                  onClick={() => (onSimulateUnit ? onSimulateUnit(unit.id) : onNavigate("catalogo"))}
+                >
+                  <span className="highlight-tag">{tag}</span>
+                  <strong>{unit.project}</strong>
+                  <small>{sub}</small>
+                  <div className="highlight-quick-foot">
+                    <em>{price !== null ? formatBRL(price) : "Consultar"}</em>
+                    <span>Simular →</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <div className="dashboard-lower">
         <section className="panel recent-panel">

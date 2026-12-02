@@ -52,7 +52,7 @@ const sanitizeBrokerProfile = (value: unknown): BrokerProfile | undefined => {
   };
 };
 
-const MATERIAL_CATEGORIES = new Set<MaterialCategory>(["books", "masterplans", "tabelas", "outros"]);
+const MATERIAL_CATEGORIES = new Set<MaterialCategory>(["books", "masterplans", "tabelas", "videos", "outros"]);
 
 const isValidMaterial = (value: unknown): value is PrivateMaterialItem =>
   isRecord(value) &&
@@ -70,11 +70,13 @@ const sanitizeDriveLinks = (value: unknown): PrivateDriveLinks | undefined => {
   const booksUrl = clean(value.booksUrl);
   const tabelasUrl = clean(value.tabelasUrl);
   const masterplansUrl = clean(value.masterplansUrl);
-  if (!booksUrl && !tabelasUrl && !masterplansUrl) return undefined;
+  const videosUrl = clean(value.videosUrl);
+  if (!booksUrl && !tabelasUrl && !masterplansUrl && !videosUrl) return undefined;
   return {
     ...(booksUrl ? { booksUrl } : {}),
     ...(tabelasUrl ? { tabelasUrl } : {}),
     ...(masterplansUrl ? { masterplansUrl } : {}),
+    ...(videosUrl ? { videosUrl } : {}),
   };
 };
 

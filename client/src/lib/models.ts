@@ -146,7 +146,7 @@ export interface ImportedDocument {
   pagesTotal?: number;
 }
 
-export type MaterialCategory = "books" | "masterplans" | "tabelas" | "outros";
+export type MaterialCategory = "books" | "masterplans" | "tabelas" | "videos" | "outros";
 
 export interface PrivateMaterialItem {
   id: string;
@@ -163,6 +163,7 @@ export interface PrivateDriveLinks {
   booksUrl?: string;
   tabelasUrl?: string;
   masterplansUrl?: string;
+  videosUrl?: string;
 }
 
 export interface BrokerStandItem {

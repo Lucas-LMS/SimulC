@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle, ArrowRight, BarChart3, BookOpen, CalendarDays, Check, ChevronDown, ClipboardPaste, Copy, Download, FileSpreadsheet, FileText,
-  FolderOpen, Gauge, Image as ImageIcon, Info, Layers, LoaderCircle, MessageSquare, Plus, Presentation, Printer, RotateCcw, Save, Send, ShieldCheck, SlidersHorizontal, Trash2, TrendingUp, Upload, UserPlus, X,
+  Film, FolderOpen, Gauge, Image as ImageIcon, Info, Layers, LoaderCircle, MessageSquare, Plus, Presentation, Printer, RotateCcw, Save, Send, ShieldCheck, SlidersHorizontal, Trash2, TrendingUp, Upload, UserPlus, X,
 } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { AnnualPayment, ClientPriceProfile, ClientProfile, PaymentDate, PrivateMaterialItem, SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
@@ -1444,6 +1444,8 @@ export default function SimulatorPage({
                             <FileSpreadsheet size={14} />
                           ) : mat.category === "masterplans" ? (
                             <Layers size={14} />
+                          ) : mat.category === "videos" ? (
+                            <Film size={14} />
                           ) : (
                             <BookOpen size={14} />
                           )}

@@ -813,14 +813,40 @@ export default function Home() {
     [workspace.clients.length, workspace.portfolio, workspace.materials, workspace.simulations],
   );
 
+  const [activeVideo, setActiveVideo] = useState<{ item: PrivateMaterialItem; url: string } | null>(null);
+
+  const closeActiveVideo = useCallback(() => {
+    setActiveVideo((current) => {
+      if (current?.url.startsWith("blob:")) URL.revokeObjectURL(current.url);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!activeVideo) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeActiveVideo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeVideo, closeActiveVideo]);
+
   const openPrivateMaterial = useCallback(
     (item: PrivateMaterialItem) => {
+      const isVideo = item.category === "videos" || /\.(mp4|mov|webm|m4v|mkv)$/i.test(item.name);
       if (item.storagePath.startsWith("local:")) {
         const localId = item.storagePath.slice("local:".length);
         void getLocalMaterialBlob(localId, item.mimeType, item.name)
           .then((blob) => {
             if (blob) {
               const url = URL.createObjectURL(blob);
+              if (isVideo) {
+                setActiveVideo((prev) => {
+                  if (prev?.url.startsWith("blob:")) URL.revokeObjectURL(prev.url);
+                  return { item, url };
+                });
+                return;
+              }
               window.open(url, "_blank", "noopener,noreferrer");
               window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
               return;
@@ -831,9 +857,11 @@ export default function Home() {
                 ? driveLinks?.booksUrl
                 : item.category === "masterplans"
                   ? driveLinks?.masterplansUrl
-                  : item.category === "tabelas"
-                    ? driveLinks?.tabelasUrl
-                    : driveLinks?.tabelasUrl ?? driveLinks?.booksUrl;
+                  : item.category === "videos"
+                    ? driveLinks?.videosUrl
+                    : item.category === "tabelas"
+                      ? driveLinks?.tabelasUrl
+                      : driveLinks?.tabelasUrl ?? driveLinks?.booksUrl;
             if (driveUrl) {
               window.open(driveUrl, "_blank", "noopener,noreferrer");
               notify({ kind: "info", text: "Abrindo sua pasta privada do Google Drive neste dispositivo." });
@@ -983,6 +1011,7 @@ export default function Home() {
                 workspace={workspace}
                 onNavigate={setPage}
                 onNewSimulation={() => startSimulation()}
+                onSimulateUnit={(propertyId) => startSimulation("", propertyId)}
                 onLoadSimulation={loadSimulation}
                 onDuplicateSimulation={duplicateSimulation}
                 onDeleteSimulation={deleteSimulation}
@@ -1040,6 +1069,7 @@ export default function Home() {
                 onLogin={connectGoogle}
                 projectCovers={projectCovers}
                 onCoversUpdated={reloadProjectCovers}
+                onOpenMaterial={openPrivateMaterial}
                 onNotify={notify}
               />
             )}
@@ -1089,6 +1119,43 @@ export default function Home() {
           <span>Base de catálogo: referência fornecida em nov/2026</span>
         </footer>
       </main>
+
+      {activeVideo && (
+        <div
+          className="video-modal-backdrop no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="video-modal-title"
+          onClick={closeActiveVideo}
+        >
+          <div className="video-modal-sheet" onClick={(event) => event.stopPropagation()}>
+            <header className="video-modal-head">
+              <div>
+                <span className="eyebrow">{activeVideo.item.projectKey || "VÍDEO DO EMPREENDIMENTO"}</span>
+                <h2 id="video-modal-title">{activeVideo.item.name}</h2>
+              </div>
+              <button
+                type="button"
+                className="drawer-close-pill"
+                aria-label="Fechar player de vídeo"
+                onClick={closeActiveVideo}
+              >
+                <X size={18} />
+              </button>
+            </header>
+            <div className="video-modal-player-wrap">
+              <video
+                key={activeVideo.url}
+                src={activeVideo.url}
+                controls
+                autoPlay
+                playsInline
+                className="video-modal-player"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div
