@@ -1,11 +1,26 @@
-import { useMemo, useState } from "react";
-import { ArrowRight, Building2, CalendarDays, ChevronDown, MapPin, Search, Sparkles, WalletCards } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  ArrowRight,
+  Building2,
+  CalendarDays,
+  ChevronDown,
+  Copy,
+  MapPin,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Star,
+  WalletCards,
+} from "lucide-react";
 import type { SimulationRecord, WorkspaceData } from "../lib/models";
 import type { PageKey } from "../pages/Home";
 import { formatBRL, formatNumber } from "../lib/money";
+import { minimumActForPrice } from "../lib/calculator";
 import { recommendUnitsForLead } from "../lib/leads";
 import { clientPriceProfileToSimulation, projectClientPriceProfile } from "../lib/clientPriceProfile";
 import { evaluateUnitGovernance } from "../lib/catalogGovernance";
+import { CATALOG_REGIONS, classifyRegion, type CatalogRegion } from "../lib/catalogFilters";
+import { unitPricePerM2Cents } from "../lib/catalogGroups";
 import { makeNewSimulation } from "../lib/simulations";
 
 interface Props {
@@ -13,12 +28,58 @@ interface Props {
   onLoadSimulation: (simulation: SimulationRecord) => void;
   onNavigate?: (page: PageKey) => void;
 }
+
+type PriceBand = "all" | "up-to-280" | "280-420" | "above-420";
+const FAVORITES_KEY = "cury-fluxo-favorites-v1";
+
+const loadFavorites = (): Record<string, string[]> => {
+  try {
+    const raw = window.localStorage.getItem(FAVORITES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+};
+
 const unitPrice = (unit: WorkspaceData["portfolio"][number]) => unit.priceCents ?? unit.priceLowCents ?? null;
+
+const matchesPriceBand = (priceCents: number | null, band: PriceBand): boolean => {
+  if (band === "all") return true;
+  if (priceCents === null) return false;
+  if (band === "up-to-280") return priceCents <= 28000000;
+  if (band === "280-420") return priceCents > 28000000 && priceCents <= 42000000;
+  return priceCents > 42000000;
+};
 
 export default function RecommendationsPage({ workspace, onLoadSimulation, onNavigate }: Props) {
   const [expandedClients, setExpandedClients] = useState<Record<string, boolean>>({});
   const [collapsedClients, setCollapsedClients] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
+  const [clientFilter, setClientFilter] = useState("");
+  const [regionFilter, setRegionFilter] = useState<CatalogRegion | "">("");
+  const [priceBand, setPriceBand] = useState<PriceBand>("all");
+  const [onlyCompatible, setOnlyCompatible] = useState(false);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [favoritesByClient, setFavoritesByClient] = useState<Record<string, string[]>>(loadFavorites);
+  const [copyFeedback, setCopyFeedback] = useState("");
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(favoritesByClient));
+    } catch {
+      // ignora quota/modo privado
+    }
+  }, [favoritesByClient]);
+
+  const toggleFavorite = (clientId: string, unitId: string) => {
+    setFavoritesByClient((current) => {
+      const list = current[clientId] ?? [];
+      const next = list.includes(unitId) ? list.filter((id) => id !== unitId) : [...list, unitId];
+      return { ...current, [clientId]: next };
+    });
+  };
 
   const groups = useMemo(() => {
     const activeResidentialUnits = workspace.portfolio.filter(
@@ -80,7 +141,20 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
             const preferenceScore = preference?.score ?? (hasPreferences ? 20 : 50);
             const score = Math.round(hasPreferences ? preferenceScore * 0.58 + financeScore * 0.42 : financeScore);
             const governance = evaluateUnitGovernance(unit);
-            return { unit, price, score, preferenceScore, financeScore, financeLabel, preference, projection, estimatedAct, governance };
+            const pricePerM2Cents = unitPricePerM2Cents(unit);
+            return {
+              unit,
+              price,
+              pricePerM2Cents,
+              score,
+              preferenceScore,
+              financeScore,
+              financeLabel,
+              preference,
+              projection,
+              estimatedAct,
+              governance,
+            };
           })
           .sort((a, b) => b.score - a.score || b.financeScore - a.financeScore || (a.price ?? Infinity) - (b.price ?? Infinity));
         return { client, options, hasPreferences, hasFinance };
@@ -88,21 +162,37 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
       .filter((group): group is NonNullable<typeof group> => group !== null && group.options.length > 0);
   }, [workspace.clients, workspace.portfolio]);
 
+  const hasFilters = Boolean(query.trim() || clientFilter || regionFilter || priceBand !== "all" || onlyCompatible || onlyFavorites);
+  const clearFilters = () => {
+    setQuery("");
+    setClientFilter("");
+    setRegionFilter("");
+    setPriceBand("all");
+    setOnlyCompatible(false);
+    setOnlyFavorites(false);
+  };
+
   const filteredGroups = useMemo(() => {
     const term = query.trim().toLocaleLowerCase("pt-BR");
-    if (!term) return groups;
     return groups
+      .filter((group) => !clientFilter || group.client.id === clientFilter)
       .map((group) => {
-        if (group.client.name.toLocaleLowerCase("pt-BR").includes(term)) return group;
-        const matchingOptions = group.options.filter((item) =>
-          `${item.unit.project} ${item.unit.neighborhood} ${item.unit.region} ${item.unit.typology}`
+        const favSet = new Set(favoritesByClient[group.client.id] ?? []);
+        const clientMatchesTerm = Boolean(term && group.client.name.toLocaleLowerCase("pt-BR").includes(term));
+        const matchingOptions = group.options.filter((item) => {
+          if (regionFilter && classifyRegion(item.unit) !== regionFilter) return false;
+          if (!matchesPriceBand(item.price, priceBand)) return false;
+          if (onlyCompatible && item.financeScore < 70) return false;
+          if (onlyFavorites && !favSet.has(item.unit.id)) return false;
+          if (!term || clientMatchesTerm) return true;
+          return `${item.unit.project} ${item.unit.neighborhood} ${item.unit.region} ${item.unit.typology}`
             .toLocaleLowerCase("pt-BR")
-            .includes(term),
-        );
+            .includes(term);
+        });
         return matchingOptions.length ? { ...group, options: matchingOptions } : null;
       })
       .filter((group): group is NonNullable<typeof group> => group !== null);
-  }, [groups, query]);
+  }, [groups, query, clientFilter, regionFilter, priceBand, onlyCompatible, onlyFavorites, favoritesByClient]);
 
   const count = filteredGroups.reduce((sum, group) => sum + group.options.length, 0);
 
@@ -124,17 +214,51 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
     onLoadSimulation(simulation);
   };
 
+  const copyShortlistWhatsApp = async (
+    client: WorkspaceData["clients"][number],
+    items: (typeof groups)[number]["options"],
+  ) => {
+    const greeting = client.name ? `Olá, ${client.name.split(" ")[0]}!` : "Olá!";
+    const lines = [
+      `${greeting} Separei ${items.length} opção(ões) alinhadas ao que conversamos:`,
+      "",
+      ...items.map((item, idx) => {
+        const delivery =
+          item.unit.deliveryMonth && item.unit.deliveryYear
+            ? `${String(item.unit.deliveryMonth).padStart(2, "0")}/${item.unit.deliveryYear}`
+            : item.unit.deliveryText || "A confirmar";
+        return `${idx + 1}. *${item.unit.project}* — ${item.unit.typology} (${item.unit.neighborhood || classifyRegion(item.unit)})\n   • Ref.: ${formatBRL(item.price)}${item.price !== null ? ` · Ato mín. 2,5%: ${formatBRL(minimumActForPrice(item.price))}` : ""}\n   • Entrega: ${delivery}`;
+      }),
+      "",
+      "Qual dessas você quer ver o fluxo completo de parcelas?",
+      "",
+      "_(Referência ilustrativa sujeita à confirmação de disponibilidade, tabela vigente e análise bancária.)_",
+    ];
+    if (workspace.brokerProfile?.name) {
+      lines.push("", workspace.brokerProfile.name);
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopyFeedback(`Seleção de ${items.length} opção(ões) para ${client.name} copiada!`);
+      window.setTimeout(() => setCopyFeedback(""), 3500);
+    } catch {
+      setCopyFeedback("Não foi possível copiar automaticamente.");
+    }
+  };
+
   return (
     <div className="page-stack recommendations-page">
       <section className="recommendations-hero">
         <div className="recommendations-hero-copy">
           <span className="eyebrow">
-            <Sparkles size={13} /> SUGESTÕES A PARTIR DO PERFIL
+            <Sparkles size={13} /> CURADORIA A PARTIR DO PERFIL
           </span>
-          <h1>Opções para retomar a conversa.</h1>
+          <h1>
+            Opções para <em>retomar a conversa.</em>
+          </h1>
           <p>
-            Catálogo ordenado pela combinação entre preferências e PRICE/GPM informado. Valores projetados são
-            estimativas proporcionais, não aprovação bancária.
+            Catálogo ordenado pela combinação entre preferências e PRICE/GPM informado. Favorite opções para montar uma
+            seleção rápida para enviar no WhatsApp.
           </p>
         </div>
         <div className="recommendations-hero-stat">
@@ -147,16 +271,93 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
       </section>
 
       {groups.length > 0 && (
-        <div className="panel recommendations-toolbar">
-          <div className="search-field">
-            <Search size={15} />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Filtrar por cliente, empreendimento, bairro ou tipologia…"
-              aria-label="Filtrar recomendações"
-            />
+        <section className="panel recommendations-toolbar" aria-label="Filtros de recomendações">
+          <div className="recommendations-toolbar-top">
+            <div className="search-field">
+              <Search size={15} />
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Filtrar por cliente, empreendimento, bairro ou tipologia…"
+                aria-label="Filtrar recomendações"
+              />
+            </div>
+            <select
+              className="catalog-select-box"
+              aria-label="Filtrar por cliente"
+              value={clientFilter}
+              onChange={(event) => setClientFilter(event.target.value)}
+            >
+              <option value="">Todos os clientes ({groups.length})</option>
+              {groups.map((g) => (
+                <option key={g.client.id} value={g.client.id}>
+                  {g.client.name}
+                </option>
+              ))}
+            </select>
+            {hasFilters && (
+              <button type="button" className="text-button" onClick={clearFilters}>
+                <RotateCcw size={13} /> Limpar
+              </button>
+            )}
           </div>
+          <div className="catalog-chip-row" role="group" aria-label="Filtros rápidos de recomendações">
+            <button
+              type="button"
+              className={`catalog-filter-chip ${regionFilter === "" ? "active" : ""}`}
+              onClick={() => setRegionFilter("")}
+            >
+              Todas as regiões
+            </button>
+            {CATALOG_REGIONS.map((reg) => (
+              <button
+                key={reg}
+                type="button"
+                className={`catalog-filter-chip ${regionFilter === reg ? "active" : ""}`}
+                onClick={() => setRegionFilter(regionFilter === reg ? "" : reg)}
+              >
+                {reg}
+              </button>
+            ))}
+            <span className="chip-divider" aria-hidden="true" />
+            {(
+              [
+                ["all", "Qualquer preço"],
+                ["up-to-280", "Até R$ 280k"],
+                ["280-420", "R$ 280k–420k"],
+                ["above-420", "Acima R$ 420k"],
+              ] as const
+            ).map(([bandKey, label]) => (
+              <button
+                key={bandKey}
+                type="button"
+                className={`catalog-filter-chip subtle ${priceBand === bandKey ? "active" : ""}`}
+                onClick={() => setPriceBand(priceBand === bandKey ? "all" : bandKey)}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`catalog-filter-chip accent ${onlyCompatible ? "active" : ""}`}
+              onClick={() => setOnlyCompatible((v) => !v)}
+            >
+              Só compatível (≥70%)
+            </button>
+            <button
+              type="button"
+              className={`catalog-filter-chip accent ${onlyFavorites ? "active" : ""}`}
+              onClick={() => setOnlyFavorites((v) => !v)}
+            >
+              <Star size={12} /> Só favoritas
+            </button>
+          </div>
+        </section>
+      )}
+
+      {copyFeedback && (
+        <div className="import-message success">
+          <Sparkles size={14} /> {copyFeedback}
         </div>
       )}
 
@@ -166,29 +367,33 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
             <Sparkles size={20} />
           </span>
           <strong>
-            {groups.length ? "Nenhuma opção corresponde ao filtro." : "Cadastre preferências ou dados financeiros no perfil."}
+            {groups.length ? "Nenhuma opção corresponde aos filtros." : "Cadastre preferências ou dados financeiros no perfil."}
           </strong>
           <p>
             {groups.length
-              ? "Tente limpar a busca ou usar outro termo."
-              : "As opções do catálogo serão ordenadas assim que houver informações para comparar."}
+              ? "Tente limpar os filtros ou ajustar a faixa de preço."
+              : "As opções do catálogo serão ordenadas automaticamente assim que houver preferências ou PRICE/GPM cadastrados."}
           </p>
-          {groups.length ? (
-            <button type="button" className="button button-quiet button-small" onClick={() => setQuery("")}>
-              Limpar busca
-            </button>
-          ) : (
-            onNavigate && (
-              <button type="button" className="button button-primary button-small" onClick={() => onNavigate("clientes")}>
-                Ir para Clientes <ArrowRight size={14} />
+          <div className="empty-state-cta">
+            {groups.length ? (
+              <button type="button" className="button button-quiet button-small" onClick={clearFilters}>
+                <RotateCcw size={14} /> Limpar filtros
               </button>
-            )
-          )}
+            ) : (
+              onNavigate && (
+                <button type="button" className="button button-primary button-small" onClick={() => onNavigate("clientes")}>
+                  Ir para Clientes <ArrowRight size={14} />
+                </button>
+              )
+            )}
+          </div>
         </section>
       ) : (
         <div className="recommendation-groups">
           {filteredGroups.map(({ client, options, hasPreferences, hasFinance }) => {
             const isCollapsed = Boolean(collapsedClients[client.id]);
+            const favIds = favoritesByClient[client.id] ?? [];
+            const favItems = options.filter((o) => favIds.includes(o.unit.id));
             return (
               <section className="recommendation-group" key={client.id}>
                 <header className="recommendation-group-head">
@@ -205,23 +410,46 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                       {client.oldestBuyerAge ? ` · ${client.oldestBuyerAge} anos` : ""}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="recommendation-group-count recommendation-collapse-btn"
-                    aria-expanded={!isCollapsed}
-                    onClick={() =>
-                      setCollapsedClients((current) => ({ ...current, [client.id]: !current[client.id] }))
-                    }
-                  >
-                    <span>{options.length} opções avaliadas</span>
-                    <ChevronDown size={15} className={isCollapsed ? "" : "rotate"} />
-                  </button>
+                  <div className="recommendation-group-right">
+                    {favItems.length > 0 && (
+                      <button
+                        type="button"
+                        className="button button-light-green button-small"
+                        onClick={() => void copyShortlistWhatsApp(client, favItems)}
+                      >
+                        <Copy size={13} /> Copiar {favItems.length} favorita(s) p/ WhatsApp
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="recommendation-group-count recommendation-collapse-btn"
+                      aria-expanded={!isCollapsed}
+                      onClick={() =>
+                        setCollapsedClients((current) => ({ ...current, [client.id]: !current[client.id] }))
+                      }
+                    >
+                      <span>{options.length} opções avaliadas</span>
+                      <ChevronDown size={15} className={isCollapsed ? "" : "rotate"} />
+                    </button>
+                  </div>
                 </header>
                 {!isCollapsed && (
                   <>
                     <div className="recommendation-options">
                       {(expandedClients[client.id] ? options : options.slice(0, 12)).map((item, index) => {
-                        const { unit, price, score, preferenceScore, financeScore, preference, projection, financeLabel, governance } = item;
+                        const {
+                          unit,
+                          price,
+                          pricePerM2Cents,
+                          score,
+                          preferenceScore,
+                          financeScore,
+                          preference,
+                          projection,
+                          financeLabel,
+                          governance,
+                        } = item;
+                        const isFav = favIds.includes(unit.id);
                         const delivery =
                           unit.deliveryMonth && unit.deliveryYear
                             ? `${String(unit.deliveryMonth).padStart(2, "0")}/${unit.deliveryYear}`
@@ -229,10 +457,10 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                               ? `${unit.deliveryYear} · mês a confirmar`
                               : "A confirmar";
                         return (
-                          <article className="recommendation-option" key={unit.id}>
+                          <article className={`recommendation-option ${isFav ? "is-favorite" : ""}`} key={unit.id}>
                             <div className="recommendation-option-top">
                               <span className="recommendation-rank">{String(index + 1).padStart(2, "0")}</span>
-                              <span className="recommendation-score">Índice geral {formatNumber(score, 0)}%</span>
+                              <span className="recommendation-score">Índice {formatNumber(score, 0)}%</span>
                               <span
                                 className={`recommendation-fit ${financeScore >= 70 ? "good" : financeScore < 40 ? "review" : "neutral"}`}
                               >
@@ -240,8 +468,18 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                                   ? "Estimativa compatível"
                                   : financeScore < 40
                                     ? "Revisar capacidade"
-                                    : "Estimativa a confirmar"}
+                                    : "A confirmar"}
                               </span>
+                              <button
+                                type="button"
+                                className={`rec-fav-btn ${isFav ? "active" : ""}`}
+                                aria-pressed={isFav}
+                                aria-label={isFav ? `Remover ${unit.project} das favoritas` : `Favoritar ${unit.project}`}
+                                title={isFav ? "Remover da seleção" : "Favoritar para seleção WhatsApp"}
+                                onClick={() => toggleFavorite(client.id, unit.id)}
+                              >
+                                <Star size={14} fill={isFav ? "currentColor" : "none"} />
+                              </button>
                             </div>
                             <div className="recommendation-subscores">
                               <div className="recommendation-subscore">
@@ -268,7 +506,7 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                                 <Building2 size={17} />
                               </span>
                               <div>
-                                <span className="eyebrow">OPÇÃO NO CATÁLOGO</span>
+                                <span className="eyebrow">{classifyRegion(unit)}</span>
                                 <h3>{unit.project}</h3>
                               </div>
                             </div>
@@ -280,11 +518,16 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                             <div className="recommendation-facts">
                               <span>
                                 <MapPin size={14} />
-                                {unit.neighborhood || unit.region || "Região a confirmar"}
+                                {unit.neighborhood && !/^n[aã]o\s+informado$/i.test(unit.neighborhood)
+                                  ? unit.neighborhood
+                                  : classifyRegion(unit)}
                               </span>
                               <span>
                                 <CalendarDays size={14} />
-                                Entrega {delivery}
+                                {delivery}
+                                {governance.monthsUntilDelivery !== null && !governance.isDelivered
+                                  ? ` (~${governance.monthsUntilDelivery}m)`
+                                  : ""}
                               </span>
                               {governance.needsAttention && (
                                 <span className={`governance-pill tone-${governance.validity === "expired" ? "danger" : "warning"}`}>
@@ -298,6 +541,12 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                               <div>
                                 <small>PREÇO REFERENCIAL</small>
                                 <strong>{formatBRL(price)}</strong>
+                                {price !== null && (
+                                  <span className="rec-price-sub">
+                                    Ato mín. {formatBRL(minimumActForPrice(price))}
+                                    {pricePerM2Cents !== null ? ` · ${formatBRL(pricePerM2Cents)}/m²` : ""}
+                                  </span>
+                                )}
                               </div>
                               <span>
                                 {unit.source ?? "Fonte pendente"}
@@ -315,26 +564,26 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                             </div>
                             <div className="recommendation-reasons">
                               <strong>Por que está nesta posição</strong>
-                              {preference?.reasons.length ? (
-                                <ul className="recommendation-criteria-list positive">
-                                  {preference.reasons.map((reason, rIdx) => (
-                                    <li key={rIdx}>+ {reason}</li>
-                                  ))}
-                                </ul>
-                              ) : (
-                                <p>
-                                  {hasPreferences
-                                    ? "Correspondência parcial; confira região, tipologia e entrega."
-                                    : "Ordenada pela estimativa financeira a partir dos dados do perfil."}
-                                </p>
-                              )}
-                              {preference?.mismatches.length ? (
-                                <ul className="recommendation-criteria-list negative">
-                                  {preference.mismatches.map((mismatch, mIdx) => (
-                                    <li key={mIdx}>− {mismatch}</li>
-                                  ))}
-                                </ul>
-                              ) : null}
+                              <div className="recommendation-criteria-chips">
+                                {preference?.reasons.length ? (
+                                  preference.reasons.map((reason, rIdx) => (
+                                    <span key={`pos-${rIdx}`} className="criteria-chip positive">
+                                      + {reason}
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="criteria-chip neutral">
+                                    {hasPreferences
+                                      ? "Correspondência parcial; confira região e planta."
+                                      : "Ordenada pela estimativa financeira."}
+                                  </span>
+                                )}
+                                {preference?.mismatches.map((mismatch, mIdx) => (
+                                  <span key={`neg-${mIdx}`} className="criteria-chip negative">
+                                    − {mismatch}
+                                  </span>
+                                ))}
+                              </div>
                             </div>
                             <div className="recommendation-option-footer">
                               <small>
@@ -342,8 +591,8 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                                   ? "PRICE/GPM aplicado ao preço referencial"
                                   : "Cadastre PRICE/GPM para melhorar a classificação"}
                               </small>
-                              <button className="button button-primary" onClick={() => openOption(client, item)}>
-                                Abrir simulação <ArrowRight size={15} />
+                              <button className="button button-primary button-small" onClick={() => openOption(client, item)}>
+                                Abrir simulação <ArrowRight size={14} />
                               </button>
                             </div>
                           </article>

@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertCircle, ArrowRight, CalendarDays, Check, ChevronDown, ClipboardPaste, Copy, Download, FileText,
-  Gauge, Image as ImageIcon, Info, LoaderCircle, Plus, Presentation, Printer, RotateCcw, Save, Send, ShieldCheck, Trash2, TrendingUp, Upload, UserPlus, X,
+  AlertCircle, ArrowRight, BarChart3, BookOpen, CalendarDays, Check, ChevronDown, ClipboardPaste, Copy, Download, FileSpreadsheet, FileText,
+  FolderOpen, Gauge, Image as ImageIcon, Info, Layers, LoaderCircle, MessageSquare, Plus, Presentation, Printer, RotateCcw, Save, Send, ShieldCheck, SlidersHorizontal, Trash2, TrendingUp, Upload, UserPlus, X,
 } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { AnnualPayment, ClientPriceProfile, ClientProfile, PaymentDate, PrivateMaterialItem, SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
 import type { PortfolioUnit } from "../data/portfolio";
-import type { AppToast } from "../pages/Home";
-import { calculateAll, calculateSimulationEntry, minimumActForPrice, suggestRobustAct, type FlowScenario, type FullCalculation } from "../lib/calculator";
+import type { AppToast, PageKey } from "../pages/Home";
+import { calculateAll, minimumActForPrice, suggestRobustAct, type FlowScenario, type FullCalculation } from "../lib/calculator";
 import { formatBRL, formatNumber, roundCents } from "../lib/money";
 import { recordSimulationDelivery } from "../lib/delivery";
 import { createId } from "../lib/storage";
@@ -29,9 +29,11 @@ import { getImageFromClipboardData, readClipboardImage } from "../lib/clipboard"
 import { recommendUnitsForLead } from "../lib/leads";
 import { clientPriceProfileToSimulation, projectClientPriceProfile } from "../lib/clientPriceProfile";
 import { evaluateUnitGovernance, formatAppraisalSummary, formatShortIsoDate } from "../lib/catalogGovernance";
-import { materialsForProject, MATERIAL_CATEGORY_META } from "../lib/materials";
+import { classifyRegion } from "../lib/catalogFilters";
+import { materialsForProject, MATERIAL_CATEGORY_META, normalizeCatalogKey } from "../lib/materials";
 import { PRE_PROPOSAL_CHECKLIST } from "../lib/brokerSupport";
 import CurrencyInput from "./CurrencyInput";
+import ProjectVisualBanner from "./ProjectVisualBanner";
 import SearchableUnitSelect from "./SearchableUnitSelect";
 import { CashflowTimelineChart, IncomeCommitmentGauge, PriceCompositionBar } from "./SimulationCharts";
 import ProposalPresentation from "./ProposalPresentation";
@@ -41,6 +43,7 @@ interface Props {
   setWorkspace: Dispatch<SetStateAction<WorkspaceData>>;
   activeSimulation: SimulationRecord | null;
   setActiveSimulation: Dispatch<SetStateAction<SimulationRecord | null>>;
+  projectCovers?: Record<string, string>;
   onSave: (simulation: SimulationRecord) => void;
   onDuplicate?: (simulation: SimulationRecord) => void;
   onDelete?: (simulationId: string) => void;
@@ -48,8 +51,35 @@ interface Props {
   onAddSimulation: (clientId: string, propertyId: string, comparisonGroupId?: string) => void;
   onCreateClient: (client: ClientProfile) => void;
   onOpenMaterial?: (item: PrivateMaterialItem) => void;
+  onNavigate?: (page: PageKey) => void;
   onNotify?: (toast: AppToast) => void;
 }
+
+const buildQuickWhatsappTemplate = (
+  kind: "visit" | "table" | "credit" | "fgts" | "followup",
+  clientName: string,
+  projectName: string,
+  typology: string,
+  priceCents: number,
+  brokerName: string,
+): string => {
+  const greeting = clientName ? `Olá, ${clientName.split(" ")[0]}!` : "Olá!";
+  const sign = brokerName ? `\n\n${brokerName}` : "";
+  const disclaimer = "\n\n_(Valores referenciais sujeitos à confirmação no espelho vigente e à análise bancária.)_";
+  if (kind === "visit") {
+    return `${greeting} Que tal agendarmos uma visita ao stand para você conhecer o decorado e a maquete do *${projectName}* (${typology})? Qual dia e horário ficam melhores para você?${sign}`;
+  }
+  if (kind === "table") {
+    return `${greeting} Separei a referência do *${projectName}* — ${typology} a partir de ${priceCents > 0 ? formatBRL(priceCents) : "sob consulta"}. Posso confirmar a disponibilidade de andar e montar o fluxo sob medida para o seu perfil.${disclaimer}${sign}`;
+  }
+  if (kind === "credit") {
+    return `${greeting} Para montarmos sua simulação oficial (GPM/Caixa) para o *${projectName}*, consigo fazer uma pré-análise rápida sem compromisso com renda familiar aproximada, data de nascimento do comprador mais velho e eventual saldo de FGTS. Prefere enviar por aqui?${sign}`;
+  }
+  if (kind === "fgts") {
+    return `${greeting} Sobre entrada e FGTS no *${projectName}*: o ato e as parcelas pré-chaves são montados conforme sua disponibilidade, e o eventual uso do FGTS na etapa bancária depende dos requisitos vigentes da Caixa. Posso ajustar o fluxo conforme o valor que você pretende dar de ato.${disclaimer}${sign}`;
+  }
+  return `${greeting} Passando para saber se conseguiu olhar a simulação do *${projectName}* (${typology}) que te enviei. Se quiser ajustar ato, prazo ou comparar com outro empreendimento, monto em 2 minutos para você.${sign}`;
+};
 
 const annualId = ({ year, month }: PaymentDate) => `annual-${year}-${String(month).padStart(2, "0")}`;
 
@@ -165,6 +195,7 @@ export default function SimulatorPage({
   setWorkspace,
   activeSimulation,
   setActiveSimulation,
+  projectCovers,
   onSave,
   onDuplicate,
   onDelete,
@@ -172,11 +203,15 @@ export default function SimulatorPage({
   onAddSimulation,
   onCreateClient,
   onOpenMaterial,
+  onNavigate,
   onNotify,
 }: Props) {
   const initial = activeSimulation ?? makeNewSimulation("", workspace.portfolio[0]?.id ?? "");
   const [draft, setDraft] = useState<SimulationRecord>(initial);
-  const [view, setView] = useState<"interno" | "whatsapp">("interno");
+  const [view, setView] = useState<"interno" | "whatsapp">("whatsapp");
+  const [summaryTab, setSummaryTab] = useState<"parcelas" | "graficos" | "enviar">("parcelas");
+  const [caixaFlowTab, setCaixaFlowTab] = useState<"robust" | "minimum">("robust");
+  const [directFlowTab, setDirectFlowTab] = useState<"robust" | "minimum">("robust");
   const [whatsappMode, setWhatsappMode] = useState<"ambas" | "caixa" | "direta">("ambas");
   const [customWhatsappText, setCustomWhatsappText] = useState<string | null>(null);
   const [presentationOpen, setPresentationOpen] = useState(false);
@@ -670,25 +705,50 @@ export default function SimulatorPage({
 
   if (!property) return <div className="panel empty-state"><strong>O catálogo está vazio.</strong><p>Cadastre uma unidade antes de simular.</p></div>;
 
+  const propertyCoverUrl = projectCovers?.[normalizeCatalogKey(property.project)];
+
   return (
     <div className="page-stack simulator-page">
       <div className="page-heading simulator-heading">
         <div>
           <div className="eyebrow">MOTOR DE FLUXO <span className="eyebrow-dot" /> SIMULAÇÃO EDITÁVEL {isDirty && <span className="dirty-pill">ALTERAÇÕES NÃO SALVAS</span>}</div>
-          <h1>Uma proposta. Cada parcela conferida.</h1>
+          <h1>Uma proposta. <em>Cada parcela conferida.</em></h1>
           <p>Dados bancários vêm da simulação GPM/PRICE que você informar. Nenhum valor é estimado sem sinalização.</p>
         </div>
         <div className="simulator-header-actions no-print">
-          <button type="button" className="button button-accent button-small" onClick={() => setPresentationOpen(true)} title="Abrir Modo Apresentação para mostrar ao cliente ou salvar PDF editorial"><Presentation size={15} /> Apresentar ao cliente</button>
-          <button type="button" className="button button-quiet button-small" onClick={() => setPresentationOpen(true)} title="Visualizar e imprimir/salvar proposta em PDF"><Printer size={15} /> PDF</button>
-          {onDuplicate && <button type="button" className="button button-quiet button-small" onClick={() => onDuplicate(draft)} title="Duplicar como novo cenário"><Copy size={15} /> Duplicar</button>}
-          {savedRecord && onDelete && <button type="button" className="icon-button danger-quiet" aria-label="Excluir simulação" title="Excluir simulação" onClick={() => { if (window.confirm("Excluir esta simulação salva?")) onDelete(draft.id); }}><Trash2 size={15} /></button>}
+          <div className="simulator-action-group">
+            <button type="button" className="button button-accent button-small" onClick={() => setPresentationOpen(true)} title="Abrir Modo Apresentação para mostrar ao cliente ou salvar PDF editorial"><Presentation size={15} /> Apresentar</button>
+            <button type="button" className="button button-quiet button-small" onClick={() => setPresentationOpen(true)} title="Visualizar e imprimir/salvar proposta em PDF"><Printer size={15} /> PDF</button>
+            {onDuplicate && <button type="button" className="button button-quiet button-small" onClick={() => onDuplicate(draft)} title="Duplicar como novo cenário"><Copy size={15} /> Duplicar</button>}
+            {savedRecord && onDelete && <button type="button" className="icon-button danger-quiet" aria-label="Excluir simulação" title="Excluir simulação" onClick={() => { if (window.confirm("Excluir esta simulação salva?")) onDelete(draft.id); }}><Trash2 size={15} /></button>}
+          </div>
           <button className="button button-primary" onClick={save}><Save size={16} /> {isDirty ? "Salvar simulação" : "Salva"}</button>
         </div>
       </div>
       {draft.origin === "lead_recommendation" && <div className="reference-alert"><Info size={17} /><div><strong>Rascunho recomendado pelas preferências do lead.</strong><p>{draft.recommendation?.reasons.join(" ")} A indicação não inclui GPM/PRICE, avaliação de crédito ou disponibilidade. Revise a tabela e preencha os dados financeiros antes de apresentar.</p></div></div>}
       {notice && <div className="reference-alert"><Info size={17} /><div><strong>Atenção à entrega / simulação</strong><p>{notice}</p></div><button className="icon-button" aria-label="Fechar aviso" onClick={() => setNotice("")}><X size={15} /></button></div>}
-      <div className="simulator-topline"><div className="topline-price"><small>PREÇO DA UNIDADE</small><strong>{priceCents > 0 ? formatBRL(priceCents) : "A informar"}</strong><span>{property.project} · {property.typology}</span></div><div className="topline-stats"><StatBlock label="REGIÃO" value={property.neighborhood || property.region} sub={property.region} /><StatBlock label="ENTREGA INDICADA" value={deliveryDate ? monthLabelCapitalized(deliveryDate) : property.deliveryText} sub={deliveryDate ? `${monthlyCount ?? "—"} mensais possíveis antes das chaves` : "Mês/ano a confirmar"} /><StatBlock label="FONTE E VALIDADE" value={property.tableType || (property.source.startsWith("Prompt") ? "Referência nov/26" : property.source)} sub={propertyGovernance ? `${propertyGovernance.validityLabel}${property.lastVerifiedAt ? ` · conferido ${formatShortIsoDate(property.lastVerifiedAt)}` : ""}` : "Confirme tabela e unidade"} /></div></div>
+      <div className="simulator-topline">
+        <div className="topline-hero-unit">
+          <div className="topline-thumb">
+            <ProjectVisualBanner
+              region={classifyRegion(property)}
+              coverUrl={propertyCoverUrl}
+              projectName={property.project}
+              compact
+            />
+          </div>
+          <div className="topline-price">
+            <small>PREÇO DA UNIDADE</small>
+            <strong>{priceCents > 0 ? formatBRL(priceCents) : "A informar"}</strong>
+            <span>{property.project} · {property.typology}</span>
+          </div>
+        </div>
+        <div className="topline-stats">
+          <StatBlock label="REGIÃO" value={property.neighborhood && !/^n[aã]o\s+informado$/i.test(property.neighborhood) ? property.neighborhood : classifyRegion(property)} sub={classifyRegion(property)} />
+          <StatBlock label="ENTREGA INDICADA" value={deliveryDate ? monthLabelCapitalized(deliveryDate) : property.deliveryText} sub={deliveryDate ? `${monthlyCount ?? "—"} mensais possíveis antes das chaves` : "Mês/ano a confirmar"} />
+          <StatBlock label="FONTE E VALIDADE" value={property.tableType || (property.source.startsWith("Prompt") ? "Referência nov/26" : property.source)} sub={propertyGovernance ? `${propertyGovernance.validityLabel}${property.lastVerifiedAt ? ` · conferido ${formatShortIsoDate(property.lastVerifiedAt)}` : ""}` : "Confirme tabela e unidade"} />
+        </div>
+      </div>
       {propertyGovernance && propertyGovernance.needsAttention && (
         <div className={`reference-alert ${propertyGovernance.validity === "expired" ? "reference-alert-danger" : ""}`}>
           <AlertCircle size={17} />
@@ -717,24 +777,6 @@ export default function SimulatorPage({
           <div>
             <strong>Avaliação bancária de referência cadastrada na tabela</strong>
             <p>{formatAppraisalSummary(propertyGovernance)} · referência informativa (o simulador mantém o teto padrão de 80% sobre o preço até você informar o GPM oficial).</p>
-          </div>
-        </div>
-      )}
-      {propertyMaterials.length > 0 && onOpenMaterial && (
-        <div className="sim-materials-bar no-print">
-          <span>Materiais privados deste empreendimento:</span>
-          <div className="material-shortcut-row">
-            {propertyMaterials.slice(0, 6).map((mat) => (
-              <button
-                key={mat.id}
-                type="button"
-                className="material-chip-btn"
-                title={mat.name}
-                onClick={() => onOpenMaterial(mat)}
-              >
-                <FileText size={12} /> {MATERIAL_CATEGORY_META[mat.category].shortLabel}: {mat.name.slice(0, 28)}
-              </button>
-            ))}
           </div>
         </div>
       )}
@@ -884,16 +926,49 @@ export default function SimulatorPage({
             <div className="form-grid">
               <div className="form-field">
                 <MoneyField label="Ato robusto" value={draft.robustActCents ?? robustAct} onChange={(value) => update({ robustActCents: value })} hint={draft.robustActCents === null ? "Sugestão automática de planejamento, limitada ao ato disponível se informado." : "Valor ajustado manualmente."} />
-                {priceCents > 0 && (
-                  <div className="preset-chips" role="group" aria-label="Atalhos de valor de ato">
-                    <button type="button" className="preset-chip" onClick={() => update({ robustActCents: minimumActForPrice(priceCents) })}>Mín 2,5%</button>
-                    <button type="button" className="preset-chip" onClick={() => update({ robustActCents: roundCents(priceCents * 0.05) })}>5%</button>
-                    <button type="button" className="preset-chip" onClick={() => update({ robustActCents: roundCents(priceCents * 0.1) })}>10%</button>
-                    {availableAct !== null && availableAct > 0 && (
-                      <button type="button" className="preset-chip accent" onClick={() => update({ robustActCents: availableAct })}>Usar disponível</button>
-                    )}
-                  </div>
-                )}
+                {priceCents > 0 && (() => {
+                  const minAct = minimumActForPrice(priceCents);
+                  const maxSliderAct = Math.max(availableAct ?? 0, roundCents(priceCents * 0.25), minAct + 500000);
+                  const currentActVal = Math.min(maxSliderAct, Math.max(minAct, draft.robustActCents ?? robustAct));
+                  const pctAct = (currentActVal / priceCents) * 100;
+                  return (
+                    <>
+                      <div className="act-slider-box no-print">
+                        <div className="act-slider-head">
+                          <span>Ajuste fino do ato</span>
+                          <strong>
+                            {formatNumber(pctAct, 1)}% do preço
+                            {calculation.robust?.regularMonthlyCents
+                              ? ` · mensal ${formatBRL(calculation.robust.regularMonthlyCents)}`
+                              : ""}
+                          </strong>
+                        </div>
+                        <input
+                          type="range"
+                          className="act-range-slider"
+                          min={minAct}
+                          max={maxSliderAct}
+                          step={50000}
+                          value={currentActVal}
+                          aria-label="Ajustar valor do ato"
+                          onChange={(e) => update({ robustActCents: Number(e.target.value) })}
+                        />
+                        <div className="act-slider-bounds">
+                          <span>Mín. {formatBRL(minAct)}</span>
+                          <span>{formatBRL(maxSliderAct)}</span>
+                        </div>
+                      </div>
+                      <div className="preset-chips" role="group" aria-label="Atalhos de valor de ato">
+                        <button type="button" className="preset-chip" onClick={() => update({ robustActCents: minAct })}>Mín 2,5%</button>
+                        <button type="button" className="preset-chip" onClick={() => update({ robustActCents: roundCents(priceCents * 0.05) })}>5%</button>
+                        <button type="button" className="preset-chip" onClick={() => update({ robustActCents: roundCents(priceCents * 0.1) })}>10%</button>
+                        {availableAct !== null && availableAct > 0 && (
+                          <button type="button" className="preset-chip accent" onClick={() => update({ robustActCents: availableAct })}>Usar disponível</button>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
               <div className="form-field">
                 <span>Fator da anual</span>
@@ -949,226 +1024,445 @@ export default function SimulatorPage({
 
         <aside className="simulator-summary">
           <div className="summary-sticky">
-            <section className="summary-intro"><div className="summary-stamp"><ShieldCheck size={18} /><span>ESPELHO DE<br />CONFERÊNCIA</span></div><div><span className="eyebrow">PRÉVIA EM TEMPO REAL</span><h2>Fluxo de pagamento</h2><p>O que entra em cada etapa da compra.</p></div></section>
-            <div className="summary-legend"><span><i className="legend-dot cury-dot" />Cury até as chaves</span><span><i className="legend-dot bank-dot" />Caixa / PRICE</span><span><i className="legend-dot direct-dot" />Saldo pós-chaves</span></div>
-            <div className="summary-stat-grid"><StatBlock label="PREÇO TOTAL" value={formatBRL(priceCents)} sub="base da simulação" /><StatBlock label="COTA CAIXA USADA" value={calculation.financingPercent !== null ? `${formatNumber(calculation.financingPercent, 1)}%` : "A informar"} sub={calculation.financingUsedCents !== null ? formatBRL(calculation.financingUsedCents) : "transcreva o GPM"} tone="teal" /></div>
-
-            {activeChartScenario && activeChartScenario.canCalculate && (() => {
-              const annualSum = activeChartScenario.annualPayments.reduce((s, p) => s + (p.amountCents ?? 0), 0);
-              const monthlySum =
-                activeChartScenario.monthlyCount && activeChartScenario.regularMonthlyCents !== null
-                  ? Math.max(0, activeChartScenario.monthlyCount - 1) * activeChartScenario.regularMonthlyCents +
-                    (activeChartScenario.finalMonthlyCents ?? activeChartScenario.regularMonthlyCents)
-                  : 0;
-              const isDirectChart = chartMode === "direta" && draft.includeDirect && Boolean(calculation.directRobust);
-              return (
-                <div className="summary-visual-stack">
-                  {draft.includeDirect && calculation.directRobust?.canCalculate && (
-                    <div className="whatsapp-mode-pills no-print" role="group" aria-label="Modalidade dos gráficos">
-                      <button type="button" className={`mode-pill ${!isDirectChart ? "active" : ""}`} onClick={() => setChartMode("caixa")}>Gráficos: Caixa</button>
-                      <button type="button" className={`mode-pill ${isDirectChart ? "active" : ""}`} onClick={() => setChartMode("direta")}>Gráficos: Direta</button>
-                    </div>
-                  )}
-                  <PriceCompositionBar
-                    priceCents={priceCents}
-                    actCents={activeChartScenario.actCents}
-                    monthlyTotalCents={monthlySum}
-                    annualTotalCents={annualSum}
-                    postOrFinancingCents={isDirectChart ? calculation.directPostCents : (calculation.financingUsedCents ?? 0)}
-                    postLabel={isDirectChart ? "Pós-chaves Cury" : "Financiamento Caixa"}
-                  />
-                  <IncomeCommitmentGauge
-                    percent={activeChartScenario.monthlyIncomePercent}
-                    monthlyCents={activeChartScenario.regularMonthlyCents}
-                    incomeCents={familyIncome}
-                    priceInstallmentPercent={pocketThermometer.priceIncomePercent}
-                  />
-                  <CashflowTimelineChart actDate={actDate} scenario={activeChartScenario} />
+            <section className="summary-hero-card">
+              <div className="summary-hero-head">
+                <div>
+                  <span className="eyebrow">ESPELHO EM TEMPO REAL</span>
+                  <h2>Resumo da proposta</h2>
                 </div>
-              );
-            })()}
+                <span className={`audit-chip ${calculation.robust?.isBalanced ? "ok" : "review"}`}>
+                  {calculation.robust?.isBalanced ? <><Check size={12} /> FECHA</> : <><AlertCircle size={12} /> REVISAR</>}
+                </span>
+              </div>
+              <div className="summary-kpi-grid">
+                <div className="summary-kpi-cell">
+                  <small>ATO ROBUSTO</small>
+                  <strong>{calculation.robust ? formatBRL(calculation.robust.actCents) : formatBRL(robustAct)}</strong>
+                  <span>{calculation.robust?.actPercent !== null && calculation.robust?.actPercent !== undefined ? `${formatNumber(calculation.robust.actPercent, 1)}% do preço` : `Mín. ${formatBRL(calculation.minimumActCents)}`}</span>
+                </div>
+                <div className="summary-kpi-cell">
+                  <small>MENSAL OBRA</small>
+                  <strong>{moneyLabel(calculation.robust?.regularMonthlyCents, "Pendente")}</strong>
+                  <span>
+                    {calculation.robust?.monthlyCount ? `${calculation.robust.monthlyCount}x` : "Definir prazo"}
+                    {calculation.robust?.monthlyIncomePercent !== null && calculation.robust?.monthlyIncomePercent !== undefined
+                      ? ` · ${formatNumber(calculation.robust.monthlyIncomePercent, 1)}% renda`
+                      : ""}
+                  </span>
+                </div>
+                <div className="summary-kpi-cell">
+                  <small>1ª PRICE</small>
+                  <strong>{moneyLabel(draft.firstPriceInstallmentCents, "Pendente")}</strong>
+                  <span className={pocketThermometer.priceIncomePercent !== null && pocketThermometer.priceIncomePercent > 30 ? "kpi-warn-text" : ""}>
+                    {pocketThermometer.priceIncomePercent !== null
+                      ? `${formatNumber(pocketThermometer.priceIncomePercent, 1)}% da renda`
+                      : draft.financingTermMonths ? `${draft.financingTermMonths}m` : "Transcrever GPM"}
+                  </span>
+                </div>
+                <div className="summary-kpi-cell accent-cell">
+                  <small>COTA CAIXA</small>
+                  <strong>{calculation.financingPercent !== null ? `${formatNumber(calculation.financingPercent, 1)}%` : "A informar"}</strong>
+                  <span>{calculation.financingUsedCents !== null ? formatBRL(calculation.financingUsedCents) : "Base GPM/PRICE"}</span>
+                </div>
+              </div>
+              {pocketThermometer.priceIncomePercent !== null && pocketThermometer.priceIncomePercent > 30 && (
+                <div className="summary-comfort-alert">
+                  <AlertCircle size={13} />
+                  <span>1ª PRICE estimada acima de 30% da renda familiar informada — valide o limite no GPM oficial.</span>
+                </div>
+              )}
+            </section>
 
-            {(pocketThermometer.hasAnyClientBudget || (calculation.financingUsedCents !== null && deliveryDate !== null)) && (
-              <section className="insight-card pocket-card">
-                <div className="insight-card-head">
-                  <Gauge size={15} />
-                  <div>
-                    <span className="eyebrow">TERMÔMETRO DE BOLSO & OBRA</span>
-                    <h4>Aderência ao perfil do cliente</h4>
+            <div className="summary-main-tabs no-print" role="tablist" aria-label="Seções do resumo da simulação">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={summaryTab === "parcelas"}
+                className={`summary-tab-btn ${summaryTab === "parcelas" ? "active" : ""}`}
+                onClick={() => setSummaryTab("parcelas")}
+              >
+                <SlidersHorizontal size={14} /> Parcelas
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={summaryTab === "graficos"}
+                className={`summary-tab-btn ${summaryTab === "graficos" ? "active" : ""}`}
+                onClick={() => setSummaryTab("graficos")}
+              >
+                <BarChart3 size={14} /> Gráficos & Bolso
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={summaryTab === "enviar"}
+                className={`summary-tab-btn ${summaryTab === "enviar" ? "active" : ""}`}
+                onClick={() => setSummaryTab("enviar")}
+              >
+                <MessageSquare size={14} /> Enviar & Conferir
+              </button>
+            </div>
+
+            {summaryTab === "parcelas" && (
+              <div className="summary-tab-panel">
+                <div className="summary-legend">
+                  <span><i className="legend-dot cury-dot" />Cury até as chaves</span>
+                  <span><i className="legend-dot bank-dot" />Caixa / PRICE</span>
+                  <span><i className="legend-dot direct-dot" />Saldo pós-chaves</span>
+                </div>
+                {calculation.warnings.length > 0 && (
+                  <div className="summary-warnings">
+                    <div><AlertCircle size={15} /><strong>Há itens para revisar</strong></div>
+                    {calculation.warnings.slice(0, 3).map((warning) => <p key={warning}>{warning}</p>)}
+                  </div>
+                )}
+                <div className="section-heading flow-heading">
+                  <div><span className="eyebrow">MODALIDADE A</span><h2>Financiamento Caixa</h2></div>
+                  <div className="flow-variant-switch no-print" role="group" aria-label="Cenário de ato Caixa">
+                    <button type="button" className={`mode-pill ${caixaFlowTab === "robust" ? "active" : ""}`} onClick={() => setCaixaFlowTab("robust")}>Ato Robusto</button>
+                    <button type="button" className={`mode-pill ${caixaFlowTab === "minimum" ? "active" : ""}`} onClick={() => setCaixaFlowTab("minimum")}>Mín. 2,5%</button>
                   </div>
                 </div>
-                {pocketThermometer.hasAnyClientBudget && (
-                  <div className="pocket-list">
-                    {pocketThermometer.items.map((item) => (
-                      <div className={`pocket-row pocket-${item.status}`} key={item.id}>
-                        <div>
-                          <strong>{item.label}</strong>
-                          <small>{item.detail}</small>
-                        </div>
-                        <div className="pocket-values">
-                          <strong>{formatBRL(item.plannedCents)}</strong>
-                          <small>
-                            {item.id === "price_income"
-                              ? `${formatNumber(item.ratioPercent, 1)}% da renda`
-                              : item.deltaCents !== null && item.deltaCents > 0
-                                ? `+${formatBRL(item.deltaCents)}`
-                                : `limite ${formatBRL(item.limitCents)}`}
-                          </small>
-                        </div>
+                {caixaFlowTab === "robust" ? (
+                  <FlowPanel title="Ato robusto" scenario={calculation.robust} target={calculation.equityTargetCents} kind="caixa" actDate={actDate} />
+                ) : (
+                  <FlowPanel title="Ato mínimo · comparativo 2,5%" scenario={calculation.minimum} target={calculation.equityTargetCents} kind="caixa" actDate={actDate} />
+                )}
+                {calculation.equityTargetCents !== null && calculation.financingUsedCents !== null && (
+                  <div className={`audit-footer ${calculation.equityTargetCents + calculation.financingUsedCents === priceCents ? "balanced" : "not-balanced"}`}>
+                    <span>Recursos próprios + financiamento</span>
+                    <strong>{formatBRL(calculation.equityTargetCents)} + {formatBRL(calculation.financingUsedCents)} = {formatBRL(calculation.equityTargetCents + calculation.financingUsedCents)}</strong>
+                    <small>Preço total: {formatBRL(priceCents)} · Diferença: {formatBRL(calculation.equityTargetCents + calculation.financingUsedCents - priceCents)}</small>
+                  </div>
+                )}
+                {draft.includeDirect && (
+                  <>
+                    <div className="section-heading flow-heading">
+                      <div><span className="eyebrow">MODALIDADE B</span><h2>Tabela Direta Cury</h2></div>
+                      <div className="flow-variant-switch no-print" role="group" aria-label="Cenário de ato Tabela Direta">
+                        <button type="button" className={`mode-pill ${directFlowTab === "robust" ? "active" : ""}`} onClick={() => setDirectFlowTab("robust")}>Ato Robusto</button>
+                        <button type="button" className={`mode-pill ${directFlowTab === "minimum" ? "active" : ""}`} onClick={() => setDirectFlowTab("minimum")}>Mín. 2,5%</button>
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                    {directFlowTab === "robust" ? (
+                      <FlowPanel title="Pré-chaves · ato robusto" scenario={calculation.directRobust} target={calculation.directPreCents} kind="direta" actDate={actDate} />
+                    ) : (
+                      <FlowPanel title="Pré-chaves · ato mínimo" scenario={calculation.directMinimum} target={calculation.directPreCents} kind="direta" actDate={actDate} />
+                    )}
+                    <div className="direct-total-audit">
+                      <div><span>Pré-chaves ({formatNumber(calculation.directPrePercent, 1)}%)</span><strong>{formatBRL(calculation.directPreCents)}</strong></div>
+                      <div><span>Pós-chaves ({formatNumber(calculation.directPostPercent, 1)}%)</span><strong>{formatBRL(calculation.directPostCents)}</strong></div>
+                      <div className="sum-line"><span>Soma sobre o preço total</span><strong>{formatBRL(calculation.directPreCents + calculation.directPostCents)} · Δ {formatBRL(calculation.directPreCents + calculation.directPostCents - priceCents)}</strong></div>
+                    </div>
+                  </>
                 )}
-                {calculation.financingUsedCents !== null && deliveryDate !== null && (
-                  <div className="obra-alert">
-                    <Info size={14} />
-                    <span>
-                      <strong>Evolução de obra (Juros de Obra):</strong> no crédito associativo Caixa, há cobrança
-                      progressiva da taxa de obra junto à mensal da Cury conforme o avanço físico da construção.
-                      Confirme estimativa no GPM/contrato.
-                    </span>
-                  </div>
-                )}
-              </section>
+              </div>
             )}
 
-            {calculation.warnings.length > 0 && <div className="summary-warnings"><div><AlertCircle size={15} /><strong>Há itens para revisar</strong></div>{calculation.warnings.slice(0, 3).map((warning) => <p key={warning}>{warning}</p>)}</div>}
-            <div className="section-heading flow-heading"><div><span className="eyebrow">MODALIDADE A</span><h2>Financiamento Caixa</h2></div></div>
-            <FlowPanel title="Ato robusto" scenario={calculation.robust} target={calculation.equityTargetCents} kind="caixa" actDate={actDate} />
-            <FlowPanel title="Ato mínimo · comparativo 2,5%" scenario={calculation.minimum} target={calculation.equityTargetCents} kind="caixa" actDate={actDate} />
-            {calculation.equityTargetCents !== null && calculation.financingUsedCents !== null && <div className={`audit-footer ${calculation.equityTargetCents + calculation.financingUsedCents === priceCents ? "balanced" : "not-balanced"}`}><span>Recursos próprios + financiamento</span><strong>{formatBRL(calculation.equityTargetCents)} + {formatBRL(calculation.financingUsedCents)} = {formatBRL(calculation.equityTargetCents + calculation.financingUsedCents)}</strong><small>Preço total: {formatBRL(priceCents)} · Diferença: {formatBRL(calculation.equityTargetCents + calculation.financingUsedCents - priceCents)}</small></div>}
-            {draft.includeDirect && <><div className="section-heading flow-heading"><div><span className="eyebrow">MODALIDADE B</span><h2>Tabela Direta Cury</h2></div></div><FlowPanel title="Pré-chaves · ato robusto" scenario={calculation.directRobust} target={calculation.directPreCents} kind="direta" actDate={actDate} /><FlowPanel title="Pré-chaves · ato mínimo" scenario={calculation.directMinimum} target={calculation.directPreCents} kind="direta" actDate={actDate} /><div className="direct-total-audit"><div><span>Pré-chaves ({formatNumber(calculation.directPrePercent, 1)}%)</span><strong>{formatBRL(calculation.directPreCents)}</strong></div><div><span>Pós-chaves ({formatNumber(calculation.directPostPercent, 1)}%)</span><strong>{formatBRL(calculation.directPostCents)}</strong></div><div className="sum-line"><span>Soma sobre o preço total</span><strong>{formatBRL(calculation.directPreCents + calculation.directPostCents)} · Δ {formatBRL(calculation.directPreCents + calculation.directPostCents - priceCents)}</strong></div></div></>}
-            <details className="insight-details no-print">
-              <summary>
-                <span><strong>Documentação estimada RJ (ITBI + RGI)</strong> · {documentationEstimate.isExemptCampaign ? "Campanha 0%" : formatBRL(documentationEstimate.totalCents)}</span>
-                <span className="insight-badge">FORA DO PREÇO</span>
-              </summary>
-              <div className="insight-details-body">
-                <div className="preset-chips">
-                  <button type="button" className={`preset-chip ${itbiPercent === 3 && rgiPercent === 1.5 ? "accent" : ""}`} onClick={() => { setItbiPercent(3); setRgiPercent(1.5); }}>Padrão RJ (4,5%)</button>
-                  <button type="button" className={`preset-chip ${documentationEstimate.isExemptCampaign ? "accent" : ""}`} onClick={() => { setItbiPercent(0); setRgiPercent(0); }}>Campanha isento (0%)</button>
-                </div>
-                <div className="doc-percent-grid">
-                  <label className="form-field"><span>ITBI (%)</span><input type="number" min="0" max="10" step="0.1" value={itbiPercent} onChange={(e) => setItbiPercent(Math.max(0, Number(e.target.value) || 0))} /></label>
-                  <label className="form-field"><span>RGI / Cartório (%)</span><input type="number" min="0" max="10" step="0.1" value={rgiPercent} onChange={(e) => setRgiPercent(Math.max(0, Number(e.target.value) || 0))} /></label>
-                </div>
-                <div className="doc-summary-line">
-                  <span>ITBI {formatBRL(documentationEstimate.itbiCents)} + RGI {formatBRL(documentationEstimate.rgiCents)}</span>
-                  <strong>{formatBRL(documentationEstimate.totalCents)}</strong>
-                </div>
-                <small className="small-note">Estimativa separada do preço da unidade. Confirme alíquota municipal e eventual campanha promocional Cury.</small>
-              </div>
-            </details>
+            {summaryTab === "graficos" && (
+              <div className="summary-tab-panel">
+                {activeChartScenario && activeChartScenario.canCalculate ? (() => {
+                  const annualSum = activeChartScenario.annualPayments.reduce((s, p) => s + (p.amountCents ?? 0), 0);
+                  const monthlySum =
+                    activeChartScenario.monthlyCount && activeChartScenario.regularMonthlyCents !== null
+                      ? Math.max(0, activeChartScenario.monthlyCount - 1) * activeChartScenario.regularMonthlyCents +
+                        (activeChartScenario.finalMonthlyCents ?? activeChartScenario.regularMonthlyCents)
+                      : 0;
+                  const isDirectChart = chartMode === "direta" && draft.includeDirect && Boolean(calculation.directRobust);
+                  return (
+                    <div className="summary-visual-stack">
+                      {draft.includeDirect && calculation.directRobust?.canCalculate && (
+                        <div className="whatsapp-mode-pills no-print" role="group" aria-label="Modalidade dos gráficos">
+                          <button type="button" className={`mode-pill ${!isDirectChart ? "active" : ""}`} onClick={() => setChartMode("caixa")}>Gráficos: Caixa</button>
+                          <button type="button" className={`mode-pill ${isDirectChart ? "active" : ""}`} onClick={() => setChartMode("direta")}>Gráficos: Direta</button>
+                        </div>
+                      )}
+                      <PriceCompositionBar
+                        priceCents={priceCents}
+                        actCents={activeChartScenario.actCents}
+                        monthlyTotalCents={monthlySum}
+                        annualTotalCents={annualSum}
+                        postOrFinancingCents={isDirectChart ? calculation.directPostCents : (calculation.financingUsedCents ?? 0)}
+                        postLabel={isDirectChart ? "Pós-chaves Cury" : "Financiamento Caixa"}
+                      />
+                      <IncomeCommitmentGauge
+                        percent={activeChartScenario.monthlyIncomePercent}
+                        monthlyCents={activeChartScenario.regularMonthlyCents}
+                        incomeCents={familyIncome}
+                        priceInstallmentPercent={pocketThermometer.priceIncomePercent}
+                      />
+                      <CashflowTimelineChart actDate={actDate} scenario={activeChartScenario} />
+                    </div>
+                  );
+                })() : (
+                  <div className="flow-empty">
+                    <BarChart3 size={18} />
+                    <strong>Gráficos aguardando cálculo do fluxo</strong>
+                    <p>Informe o valor de financiamento GPM/PRICE (bloco 02) e a data de entrega para visualizar a composição e o cronograma.</p>
+                  </div>
+                )}
 
-            {inccProjection && (
-              <details className="insight-details no-print">
+                {(pocketThermometer.hasAnyClientBudget || (calculation.financingUsedCents !== null && deliveryDate !== null)) && (
+                  <section className="insight-card pocket-card">
+                    <div className="insight-card-head">
+                      <Gauge size={15} />
+                      <div>
+                        <span className="eyebrow">TERMÔMETRO DE BOLSO & OBRA</span>
+                        <h4>Aderência ao perfil do cliente</h4>
+                      </div>
+                    </div>
+                    {pocketThermometer.hasAnyClientBudget && (
+                      <div className="pocket-list">
+                        {pocketThermometer.items.map((item) => (
+                          <div className={`pocket-row pocket-${item.status}`} key={item.id}>
+                            <div>
+                              <strong>{item.label}</strong>
+                              <small>{item.detail}</small>
+                            </div>
+                            <div className="pocket-values">
+                              <strong>{formatBRL(item.plannedCents)}</strong>
+                              <small>
+                                {item.id === "price_income"
+                                  ? `${formatNumber(item.ratioPercent, 1)}% da renda`
+                                  : item.deltaCents !== null && item.deltaCents > 0
+                                    ? `+${formatBRL(item.deltaCents)}`
+                                    : `limite ${formatBRL(item.limitCents)}`}
+                              </small>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {calculation.financingUsedCents !== null && deliveryDate !== null && (
+                      <div className="obra-alert">
+                        <Info size={14} />
+                        <span>
+                          <strong>Evolução de obra (Juros de Obra):</strong> no crédito associativo Caixa, há cobrança
+                          progressiva da taxa de obra junto à mensal da Cury conforme o avanço físico da construção.
+                          Confirme estimativa no GPM/contrato.
+                        </span>
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                <details className="insight-details no-print" open>
+                  <summary>
+                    <span><strong>Documentação estimada RJ (ITBI + RGI)</strong> · {documentationEstimate.isExemptCampaign ? "Campanha 0%" : formatBRL(documentationEstimate.totalCents)}</span>
+                    <span className="insight-badge">FORA DO PREÇO</span>
+                  </summary>
+                  <div className="insight-details-body">
+                    <div className="preset-chips">
+                      <button type="button" className={`preset-chip ${itbiPercent === 3 && rgiPercent === 1.5 ? "accent" : ""}`} onClick={() => { setItbiPercent(3); setRgiPercent(1.5); }}>Padrão RJ (4,5%)</button>
+                      <button type="button" className={`preset-chip ${itbiPercent === 3 && rgiPercent === 0.75 ? "accent" : ""}`} onClick={() => { setItbiPercent(3); setRgiPercent(0.75); }}>1º imóvel SFH (50% RGI)</button>
+                      <button type="button" className={`preset-chip ${documentationEstimate.isExemptCampaign ? "accent" : ""}`} onClick={() => { setItbiPercent(0); setRgiPercent(0); }}>Campanha isento (0%)</button>
+                    </div>
+                    <div className="doc-percent-grid">
+                      <label className="form-field"><span>ITBI (%)</span><input type="number" min="0" max="10" step="0.1" value={itbiPercent} onChange={(e) => setItbiPercent(Math.max(0, Number(e.target.value) || 0))} /></label>
+                      <label className="form-field"><span>RGI / Cartório (%)</span><input type="number" min="0" max="10" step="0.05" value={rgiPercent} onChange={(e) => setRgiPercent(Math.max(0, Number(e.target.value) || 0))} /></label>
+                    </div>
+                    <div className="doc-summary-line">
+                      <span>ITBI {formatBRL(documentationEstimate.itbiCents)} + RGI {formatBRL(documentationEstimate.rgiCents)}</span>
+                      <strong>{formatBRL(documentationEstimate.totalCents)}</strong>
+                    </div>
+                    <small className="small-note">Estimativa separada do preço da unidade. Confirme alíquota municipal, desconto de 1º imóvel no cartório (Lei 6.015/73) e eventual campanha Cury.</small>
+                  </div>
+                </details>
+
+                {inccProjection && (
+                  <details className="insight-details no-print">
+                    <summary>
+                      <span><TrendingUp size={13} /> <strong>Simular impacto do INCC (ilustrativo)</strong></span>
+                      <span className="insight-badge">{formatNumber(inccRate, 1)}% a.m.</span>
+                    </summary>
+                    <div className="insight-details-body">
+                      <div className="preset-chips">
+                        {[
+                          { rate: 0.4, label: "0,4% · Conservador" },
+                          { rate: 0.5, label: "0,5% · Referência" },
+                          { rate: 0.7, label: "0,7% · Alto" },
+                        ].map((preset) => (
+                          <button
+                            key={preset.rate}
+                            type="button"
+                            className={`preset-chip ${inccRate === preset.rate ? "accent" : ""}`}
+                            onClick={() => setInccRate(preset.rate)}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="incc-grid">
+                        <div><small>1ª MENSAL</small><strong>{formatBRL(inccProjection.firstMonthlyCents)}</strong></div>
+                        <div><small>MEIO DA OBRA</small><strong>{formatBRL(inccProjection.midMonthlyCents)}</strong></div>
+                        <div><small>ÚLTIMA MENSAL</small><strong>{formatBRL(inccProjection.lastMonthlyCents)}</strong></div>
+                      </div>
+                      <div className="doc-summary-line">
+                        <span>Correção estimada no pré-chaves</span>
+                        <strong>+{formatBRL(inccProjection.estimatedDeltaCents)}</strong>
+                      </div>
+                      <small className="small-note">Projeção ilustrativa com taxa fixa hipotética; não altera o fluxo nominal auditado acima. O INCC real (FGV) varia mês a mês.</small>
+                    </div>
+                  </details>
+                )}
+              </div>
+            )}
+
+            {summaryTab === "enviar" && (
+              <div className="summary-tab-panel">
+                <div className="segmented-tabs no-print">
+                  <button className={view === "whatsapp" ? "active" : ""} onClick={() => setView("whatsapp")}><MessageCircleIcon /> WhatsApp</button>
+                  <button className={view === "interno" ? "active" : ""} onClick={() => setView("interno")}><FileText size={14} /> Conferência interna</button>
+                </div>
+                {view === "interno" ? (
+                  <div className="summary-document">
+                    <pre>{internalSummary}</pre>
+                    <button className="button button-quiet button-full no-print" onClick={() => void copyInternalSummary()}><Copy size={14} /> Copiar conferência interna</button>
+                  </div>
+                ) : (
+                  <div className="whatsapp-preview">
+                    <div className="whatsapp-head">
+                      <span className="whatsapp-dot" />
+                      <strong>Prévia · texto para o cliente</strong>
+                      {customWhatsappText !== null && (
+                        <button type="button" className="text-button" onClick={() => setCustomWhatsappText(null)}>
+                          <RotateCcw size={12} /> Restaurar proposta
+                        </button>
+                      )}
+                    </div>
+                    <div className="whatsapp-mode-pills no-print" role="group" aria-label="Modalidade na mensagem">
+                      {(["ambas", "caixa", "direta"] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`mode-pill ${whatsappMode === m && customWhatsappText === null ? "active" : ""}`}
+                          onClick={() => { setWhatsappMode(m); setCustomWhatsappText(null); }}
+                        >
+                          {m === "ambas" ? "Ambas" : m === "caixa" ? "Só Caixa" : "Só Direta"}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="whatsapp-templates-bar no-print" aria-label="Atalhos rápidos de mensagem">
+                      <span>Modelos rápidos:</span>
+                      <div className="preset-chips">
+                        {(
+                          [
+                            ["visit", "Agendar visita"],
+                            ["table", "Tabela ref."],
+                            ["credit", "Pré-análise"],
+                            ["fgts", "Entrada/FGTS"],
+                            ["followup", "Retorno"],
+                          ] as const
+                        ).map(([tplKey, tplLabel]) => (
+                          <button
+                            key={tplKey}
+                            type="button"
+                            className="preset-chip"
+                            onClick={() =>
+                              setCustomWhatsappText(
+                                buildQuickWhatsappTemplate(
+                                  tplKey,
+                                  client?.name ?? "",
+                                  property.project,
+                                  property.typology,
+                                  priceCents,
+                                  workspace.brokerProfile?.name ?? "",
+                                ),
+                              )
+                            }
+                          >
+                            {tplLabel}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <textarea
+                      value={message}
+                      onChange={(event) => setCustomWhatsappText(event.target.value)}
+                      rows={15}
+                      aria-label="Mensagem editável para WhatsApp"
+                    />
+                    <div className="whatsapp-actions no-print">
+                      <button className="button button-light-green" disabled={!modeCanCopy && customWhatsappText === null} onClick={() => void copyMessage()}><Copy size={15} /> Copiar texto</button>
+                      <button className="button button-primary" disabled={!modeCanCopy && customWhatsappText === null} onClick={openWhatsApp}><Send size={15} /> Abrir WhatsApp</button>
+                    </div>
+                    <div className="whatsapp-card-actions no-print">
+                      <button type="button" className="button button-quiet button-small" disabled={!modeCanCopy || cardBusy} onClick={() => void handleCopyCard()}><ImageIcon size={14} /> {cardBusy ? "Gerando…" : "Copiar Card PNG"}</button>
+                      <button type="button" className="button button-quiet button-small" disabled={!modeCanCopy || cardBusy} onClick={() => void handleDownloadCard()}><Download size={14} /> Baixar PNG</button>
+                    </div>
+                    {!modeCanCopy && customWhatsappText === null && <p className="send-blocked"><AlertCircle size={13} /> Conclua a conferência antes de enviar a proposta completa (ou use um modelo rápido acima).</p>}
+                    <p className="small-note">Texto editável antes do envio. O site não envia mensagens automaticamente.</p>
+                  </div>
+                )}
+
+                <details className="insight-details no-print">
+                  <summary>
+                    <span><ShieldCheck size={13} /> <strong>Checklist pré-proposta (uso interno)</strong></span>
+                    <span className="insight-badge">{preSendDoneCount}/{PRE_PROPOSAL_CHECKLIST.length}</span>
+                  </summary>
+                  <div className="insight-details-body">
+                    <div className="sim-checklist-compact">
+                      {PRE_PROPOSAL_CHECKLIST.map((item) => (
+                        <label key={item.id} className="check-field">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(preSendChecks[item.id])}
+                            onChange={(event) =>
+                              setPreSendChecks((current) => ({ ...current, [item.id]: event.target.checked }))
+                            }
+                          />
+                          <span>{item.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                    <small className="small-note">Conferência exclusiva do corretor — não entra no PDF, Card PNG nem WhatsApp.</small>
+                  </div>
+                </details>
+              </div>
+            )}
+
+            <div className="fgts-note"><Info size={14} /><span>FGTS não compõe a entrada. Eventual uso para amortização bancária depende dos requisitos e da análise vigentes.</span></div>
+
+            {propertyMaterials.length > 0 && onOpenMaterial && (
+              <details className="insight-details sim-materials-drawer no-print">
                 <summary>
-                  <span><TrendingUp size={13} /> <strong>Simular impacto do INCC (ilustrativo)</strong></span>
-                  <span className="insight-badge">{formatNumber(inccRate, 1)}% a.m.</span>
+                  <span><FolderOpen size={13} /> <strong>Materiais privados deste empreendimento</strong></span>
+                  <span className="insight-badge">{propertyMaterials.length} arquivo(s)</span>
                 </summary>
                 <div className="insight-details-body">
-                  <div className="preset-chips">
-                    {[
-                      { rate: 0.4, label: "0,4% · Conservador" },
-                      { rate: 0.5, label: "0,5% · Referência" },
-                      { rate: 0.7, label: "0,7% · Alto" },
-                    ].map((preset) => (
+                  <div className="sim-materials-list">
+                    {propertyMaterials.map((mat) => (
                       <button
-                        key={preset.rate}
+                        key={mat.id}
                         type="button"
-                        className={`preset-chip ${inccRate === preset.rate ? "accent" : ""}`}
-                        onClick={() => setInccRate(preset.rate)}
+                        className="sim-material-row"
+                        title={mat.name}
+                        onClick={() => onOpenMaterial(mat)}
                       >
-                        {preset.label}
+                        <span className="sim-material-row-icon">
+                          {mat.category === "tabelas" ? (
+                            <FileSpreadsheet size={14} />
+                          ) : mat.category === "masterplans" ? (
+                            <Layers size={14} />
+                          ) : (
+                            <BookOpen size={14} />
+                          )}
+                        </span>
+                        <span className="sim-material-row-copy">
+                          <strong>{MATERIAL_CATEGORY_META[mat.category].shortLabel}</strong>
+                          <small>{mat.name}</small>
+                        </span>
                       </button>
                     ))}
                   </div>
-                  <div className="incc-grid">
-                    <div><small>1ª MENSAL</small><strong>{formatBRL(inccProjection.firstMonthlyCents)}</strong></div>
-                    <div><small>MEIO DA OBRA</small><strong>{formatBRL(inccProjection.midMonthlyCents)}</strong></div>
-                    <div><small>ÚLTIMA MENSAL</small><strong>{formatBRL(inccProjection.lastMonthlyCents)}</strong></div>
-                  </div>
-                  <div className="doc-summary-line">
-                    <span>Correção estimada no pré-chaves</span>
-                    <strong>+{formatBRL(inccProjection.estimatedDeltaCents)}</strong>
-                  </div>
-                  <small className="small-note">Projeção ilustrativa com taxa fixa hipotética; não altera o fluxo nominal auditado acima. O INCC real (FGV) varia mês a mês.</small>
-                </div>
-              </details>
-            )}
-
-            <details className="insight-details no-print">
-              <summary>
-                <span><ShieldCheck size={13} /> <strong>Checklist pré-proposta (uso interno)</strong></span>
-                <span className="insight-badge">{preSendDoneCount}/{PRE_PROPOSAL_CHECKLIST.length}</span>
-              </summary>
-              <div className="insight-details-body">
-                <div className="sim-checklist-compact">
-                  {PRE_PROPOSAL_CHECKLIST.map((item) => (
-                    <label key={item.id} className="check-field">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(preSendChecks[item.id])}
-                        onChange={(event) =>
-                          setPreSendChecks((current) => ({ ...current, [item.id]: event.target.checked }))
-                        }
-                      />
-                      <span>{item.label}</span>
-                    </label>
-                  ))}
-                </div>
-                <small className="small-note">Conferência exclusiva do corretor — não entra no PDF, Card PNG nem WhatsApp.</small>
-              </div>
-            </details>
-
-            <div className="segmented-tabs no-print"><button className={view === "interno" ? "active" : ""} onClick={() => setView("interno")}><FileText size={14} /> Interno</button><button className={view === "whatsapp" ? "active" : ""} onClick={() => setView("whatsapp")}><MessageCircleIcon /> WhatsApp</button></div>
-            {view === "interno" ? (
-              <div className="summary-document">
-                <pre>{internalSummary}</pre>
-                <button className="button button-quiet button-full no-print" onClick={() => void copyInternalSummary()}><Copy size={14} /> Copiar conferência interna</button>
-              </div>
-            ) : (
-              <div className="whatsapp-preview">
-                <div className="whatsapp-head">
-                  <span className="whatsapp-dot" />
-                  <strong>Prévia · texto para o cliente</strong>
-                  {customWhatsappText !== null && (
-                    <button type="button" className="text-button" onClick={() => setCustomWhatsappText(null)}>
-                      <RotateCcw size={12} /> Restaurar padrão
+                  {onNavigate && (
+                    <button type="button" className="text-button" onClick={() => onNavigate("biblioteca")}>
+                      Gerenciar ou reclassificar na Biblioteca <ArrowRight size={12} />
                     </button>
                   )}
                 </div>
-                <div className="whatsapp-mode-pills no-print" role="group" aria-label="Modalidade na mensagem">
-                  {(["ambas", "caixa", "direta"] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={`mode-pill ${whatsappMode === m ? "active" : ""}`}
-                      onClick={() => { setWhatsappMode(m); setCustomWhatsappText(null); }}
-                    >
-                      {m === "ambas" ? "Ambas" : m === "caixa" ? "Só Caixa" : "Só Direta"}
-                    </button>
-                  ))}
-                </div>
-                <textarea
-                  value={message}
-                  onChange={(event) => setCustomWhatsappText(event.target.value)}
-                  rows={18}
-                  aria-label="Mensagem editável para WhatsApp"
-                />
-                <div className="whatsapp-actions no-print">
-                  <button className="button button-light-green" disabled={!modeCanCopy} onClick={() => void copyMessage()}><Copy size={15} /> Copiar texto</button>
-                  <button className="button button-primary" disabled={!modeCanCopy} onClick={openWhatsApp}><Send size={15} /> Abrir WhatsApp</button>
-                </div>
-                <div className="whatsapp-card-actions no-print">
-                  <button type="button" className="button button-quiet button-small" disabled={!modeCanCopy || cardBusy} onClick={() => void handleCopyCard()}><ImageIcon size={14} /> {cardBusy ? "Gerando…" : "Copiar Card PNG"}</button>
-                  <button type="button" className="button button-quiet button-small" disabled={!modeCanCopy || cardBusy} onClick={() => void handleDownloadCard()}><Download size={14} /> Baixar PNG</button>
-                </div>
-                {!modeCanCopy && <p className="send-blocked"><AlertCircle size={13} /> Conclua a conferência antes de copiar ou abrir a mensagem.</p>}
-                <p className="small-note">Texto editável antes do envio. O site não envia mensagens automaticamente.</p>
-              </div>
+              </details>
             )}
-            <div className="fgts-note"><Info size={14} /><span>FGTS não compõe a entrada. Eventual uso para amortização bancária depende dos requisitos e da análise vigentes.</span></div>
           </div>
         </aside>
       </div>

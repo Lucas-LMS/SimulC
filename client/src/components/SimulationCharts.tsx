@@ -366,3 +366,139 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
     </div>
   );
 }
+
+export interface ComparisonChartItem {
+  id: string;
+  label: string;
+  sublabel: string;
+  priceCents: number;
+  actCents: number;
+  monthlyCents: number;
+  monthlyTotalCents: number;
+  annualTotalCents: number;
+  financingCents: number;
+  firstPriceCents: number;
+}
+
+export function ComparisonVisualChart({ items }: { items: ComparisonChartItem[] }) {
+  const [chartView, setChartView] = useState<"monthly" | "composition">("monthly");
+  if (items.length < 2) return null;
+
+  const maxMonthly = Math.max(
+    1,
+    ...items.map((item) => Math.max(item.monthlyCents, item.firstPriceCents)),
+  );
+  const maxPrice = Math.max(1, ...items.map((item) => item.priceCents));
+
+  return (
+    <section className="chart-card comparison-visual-card" aria-label="Gráfico comparativo dos cenários selecionados">
+      <div className="chart-head">
+        <div>
+          <span className="eyebrow">VISUALIZAÇÃO COMPARATIVA</span>
+          <h4>
+            {chartView === "monthly"
+              ? "Desembolso mensal: Obra × 1ª PRICE"
+              : "Composição do preço: Ato · Mensais · Anuais · Financiamento"}
+          </h4>
+        </div>
+        <div className="whatsapp-mode-pills no-print" role="group" aria-label="Modo do gráfico comparativo">
+          <button
+            type="button"
+            className={`mode-pill ${chartView === "monthly" ? "active" : ""}`}
+            onClick={() => setChartView("monthly")}
+          >
+            Mensal Obra × PRICE
+          </button>
+          <button
+            type="button"
+            className={`mode-pill ${chartView === "composition" ? "active" : ""}`}
+            onClick={() => setChartView("composition")}
+          >
+            Composição do Preço
+          </button>
+        </div>
+      </div>
+
+      {chartView === "monthly" ? (
+        <div className="comp-chart-rows">
+          {items.map((item, idx) => {
+            const obraPct = (item.monthlyCents / maxMonthly) * 100;
+            const pricePct = (item.firstPriceCents / maxMonthly) * 100;
+            return (
+              <div className="comp-chart-row" key={item.id}>
+                <div className="comp-chart-label">
+                  <span className="comp-chart-idx">{String(idx + 1).padStart(2, "0")}</span>
+                  <div>
+                    <strong>{item.label}</strong>
+                    <small>{item.sublabel}</small>
+                  </div>
+                </div>
+                <div className="comp-chart-bars">
+                  <div className="comp-bar-line">
+                    <span className="comp-bar-tag">Obra</span>
+                    <div className="comp-bar-track">
+                      <span
+                        className="comp-bar-fill fill-monthly"
+                        style={{ width: `${item.monthlyCents > 0 ? Math.max(4, obraPct) : 0}%` }}
+                      />
+                    </div>
+                    <strong>{item.monthlyCents > 0 ? formatBRL(item.monthlyCents) : "—"}</strong>
+                  </div>
+                  <div className="comp-bar-line">
+                    <span className="comp-bar-tag">PRICE</span>
+                    <div className="comp-bar-track">
+                      <span
+                        className="comp-bar-fill fill-price"
+                        style={{ width: `${item.firstPriceCents > 0 ? Math.max(4, pricePct) : 0}%` }}
+                      />
+                    </div>
+                    <strong>{item.firstPriceCents > 0 ? formatBRL(item.firstPriceCents) : "—"}</strong>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="comp-chart-rows">
+          {items.map((item, idx) => {
+            const scale = item.priceCents / maxPrice;
+            const total = Math.max(1, item.actCents + item.monthlyTotalCents + item.annualTotalCents + item.financingCents);
+            const wAct = (item.actCents / total) * 100 * scale;
+            const wMonthly = (item.monthlyTotalCents / total) * 100 * scale;
+            const wAnnual = (item.annualTotalCents / total) * 100 * scale;
+            const wFin = (item.financingCents / total) * 100 * scale;
+            return (
+              <div className="comp-chart-row" key={item.id}>
+                <div className="comp-chart-label">
+                  <span className="comp-chart-idx">{String(idx + 1).padStart(2, "0")}</span>
+                  <div>
+                    <strong>{item.label}</strong>
+                    <small>{item.sublabel}</small>
+                  </div>
+                </div>
+                <div className="comp-chart-bars">
+                  <div className="comp-stacked-line">
+                    <div className="comp-stacked-track">
+                      {wAct > 0 && <span style={{ width: `${Math.max(2, wAct)}%`, background: "var(--chart-act)" }} title={`Ato: ${formatBRL(item.actCents)}`} />}
+                      {wMonthly > 0 && <span style={{ width: `${Math.max(2, wMonthly)}%`, background: "var(--chart-monthly)" }} title={`Mensais: ${formatBRL(item.monthlyTotalCents)}`} />}
+                      {wAnnual > 0 && <span style={{ width: `${Math.max(2, wAnnual)}%`, background: "var(--chart-annual)" }} title={`Anuais: ${formatBRL(item.annualTotalCents)}`} />}
+                      {wFin > 0 && <span style={{ width: `${Math.max(2, wFin)}%`, background: "var(--chart-post)" }} title={`Financiamento: ${formatBRL(item.financingCents)}`} />}
+                    </div>
+                    <strong>{formatBRL(item.priceCents)}</strong>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          <div className="timeline-legend">
+            <span><i style={{ background: "var(--chart-act)" }} /> Ato</span>
+            <span><i style={{ background: "var(--chart-monthly)" }} /> Mensais</span>
+            <span><i style={{ background: "var(--chart-annual)" }} /> Anuais</span>
+            <span><i style={{ background: "var(--chart-post)" }} /> Financiamento</span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

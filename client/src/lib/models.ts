@@ -139,6 +139,7 @@ export interface ImportedDocument {
     areaM2?: number;
     deliveryMonth?: number;
     deliveryYear?: number;
+    appraisalCents?: import("../data/portfolio").UnitAppraisalCents;
     addedUnitId?: string;
   }>;
   pagesProcessed?: number;

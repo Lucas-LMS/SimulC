@@ -1,11 +1,26 @@
 import { useMemo, useState } from "react";
-import { ArrowRight, CalendarDays, Check, Copy, GitCompareArrows, Info, MapPin, Printer, Search } from "lucide-react";
+import {
+  ArrowRight,
+  Award,
+  CalendarDays,
+  Check,
+  Copy,
+  GitCompareArrows,
+  Info,
+  MapPin,
+  Printer,
+  Search,
+  Users,
+} from "lucide-react";
 import type { SimulationRecord, WorkspaceData } from "../lib/models";
 import type { PortfolioUnit } from "../data/portfolio";
 import type { AppToast, PageKey } from "../pages/Home";
 import { calculateSimulationEntry, type CalculatedSimulationEntry, type FlowScenario, type FullCalculation } from "../lib/calculator";
 import { generateComparisonWhatsAppMessage } from "../lib/whatsapp";
+import { calculateDocumentationEstimate, normalizeSimulationStatus, SIMULATION_STATUS_META } from "../lib/insights";
+import { unitPricePerM2Cents } from "../lib/catalogGroups";
 import { formatBRL } from "../lib/money";
+import { ComparisonVisualChart, type ComparisonChartItem } from "./SimulationCharts";
 
 interface Props {
   workspace: WorkspaceData;
@@ -82,11 +97,19 @@ const flowText = (flow: FlowScenario | null | undefined) => {
 const normalize = (value: string) =>
   value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR");
 
+const deliveryOrderScore = (delivery: { year: number; month: number } | null, unit?: PortfolioUnit): number | null => {
+  if (unit && /pronto/i.test(unit.deliveryText) && !delivery) return 0;
+  if (delivery) return delivery.year * 12 + delivery.month;
+  if (unit?.deliveryYear) return unit.deliveryYear * 12 + (unit.deliveryMonth ?? 12);
+  return null;
+};
+
 export default function ComparePage({ workspace, onLoadSimulation, onNotify, onNavigate }: Props) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [clientFilter, setClientFilter] = useState("");
   const [hideDrafts, setHideDrafts] = useState(false);
+  const [onlyDifferences, setOnlyDifferences] = useState(false);
 
   const unitById = useMemo(() => new Map(workspace.portfolio.map((u) => [u.id, u])), [workspace.portfolio]);
   const clientById = useMemo(() => new Map(workspace.clients.map((c) => [c.id, c])), [workspace.clients]);
@@ -95,6 +118,21 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
     () => [...workspace.simulations].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [workspace.simulations],
   );
+
+  const clientsWithMultipleSims = useMemo(() => {
+    const counts = new Map<string, string[]>();
+    for (const sim of simulations) {
+      if (!sim.clientId) continue;
+      const list = counts.get(sim.clientId) ?? [];
+      list.push(sim.id);
+      counts.set(sim.clientId, list);
+    }
+    return [...counts.entries()]
+      .filter(([, ids]) => ids.length >= 2)
+      .map(([clientId, ids]) => ({ client: clientById.get(clientId), clientId, ids }))
+      .filter((item) => Boolean(item.client))
+      .slice(0, 6);
+  }, [simulations, clientById]);
 
   const visibleSimulations = useMemo(() => {
     const term = normalize(query.trim());
@@ -138,10 +176,66 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
           unit && price !== null && price > 0 ? calculateSimulationEntry(simulation, client ?? null, unit) : null;
         const calculation = entry?.calculation ?? null;
         const alerts = alertsFor(simulation, unit, price, finance, calculation);
-        return { simulation, unit, client, price, finance, delivery, calculation, alerts, entry };
+        const priceM2 = unit && price ? unitPricePerM2Cents({ ...unit, priceCents: price }) : null;
+        const docRj = price ? calculateDocumentationEstimate(price, 3, 1.5).totalCents : null;
+        const delivScore = deliveryOrderScore(delivery, unit);
+        return { simulation, unit, client, price, priceM2, docRj, finance, delivery, delivScore, calculation, alerts, entry };
       }),
     [selected, unitById, clientById],
   );
+
+  const winners = useMemo(() => {
+    if (selectedDetails.length < 2) return null;
+    const minBy = (pick: (d: (typeof selectedDetails)[number]) => number | null | undefined) => {
+      let bestVal: number | null = null;
+      let bestItem: (typeof selectedDetails)[number] | null = null;
+      for (const item of selectedDetails) {
+        const v = pick(item);
+        if (v !== null && v !== undefined && Number.isFinite(v) && (bestVal === null || v < bestVal)) {
+          bestVal = v;
+          bestItem = item;
+        }
+      }
+      return bestVal !== null && bestItem ? { value: bestVal, item: bestItem } : null;
+    };
+    return {
+      price: minBy((d) => d.price),
+      act: minBy((d) => d.calculation?.robust?.actCents),
+      monthly: minBy((d) => d.calculation?.robust?.regularMonthlyCents),
+      firstPrice: minBy((d) => d.simulation.firstPriceInstallmentCents),
+      delivery: minBy((d) => d.delivScore),
+    };
+  }, [selectedDetails]);
+
+  const chartItems = useMemo<ComparisonChartItem[]>(() => {
+    return selectedDetails.map((d) => {
+      const robust = d.calculation?.robust;
+      const annualSum = robust?.annualPayments.reduce((s, p) => s + (p.amountCents ?? 0), 0) ?? 0;
+      const monthlySum =
+        robust && robust.monthlyCount && robust.regularMonthlyCents !== null
+          ? Math.max(0, robust.monthlyCount - 1) * robust.regularMonthlyCents +
+            (robust.finalMonthlyCents ?? robust.regularMonthlyCents)
+          : 0;
+      return {
+        id: d.simulation.id,
+        label: d.unit?.project ?? "Unidade",
+        sublabel: `${d.unit?.typology ?? "—"} · ${d.client?.name || "Sem cliente"}`,
+        priceCents: d.price ?? 0,
+        actCents: robust?.actCents ?? 0,
+        monthlyCents: robust?.regularMonthlyCents ?? 0,
+        monthlyTotalCents: monthlySum,
+        annualTotalCents: annualSum,
+        financingCents: d.finance.used ?? 0,
+        firstPriceCents: d.simulation.firstPriceInstallmentCents ?? 0,
+      };
+    });
+  }, [selectedDetails]);
+
+  const allSame = (values: Array<string | number | boolean | null | undefined>) =>
+    values.length > 1 && new Set(values.map((v) => String(v ?? ""))).size === 1;
+
+  const shouldShowRow = (values: Array<string | number | boolean | null | undefined>) =>
+    !onlyDifferences || !allSame(values);
 
   const copyComparisonWhatsApp = async () => {
     const validEntries = selectedDetails
@@ -168,10 +262,12 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
         </div>
         <div className="compare-hero-copy">
           <span className="eyebrow">PAINEL DE DECISÃO · CENÁRIOS EM PARALELO</span>
-          <h1>Comparar simulações</h1>
+          <h1>
+            Comparar <em>simulações</em>
+          </h1>
           <p>
-            Reúna propostas do mesmo cliente ou de perfis diferentes e confira preço, financiamento, entrada e
-            procedência sem misturar os valores.
+            Reúna propostas lado a lado, compare mensal da obra × 1ª PRICE em gráfico e destaque os menores valores
+            nominais sem misturar premissas.
           </p>
         </div>
         <div className="compare-hero-stats" aria-label="Resumo da comparação">
@@ -192,12 +288,14 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
             <GitCompareArrows size={20} />
           </span>
           <strong>Suas simulações salvas aparecem aqui.</strong>
-          <p>Salve um cenário no Simular fluxo para montar sua primeira comparação.</p>
-          {onNavigate && (
-            <button type="button" className="button button-primary button-small" onClick={() => onNavigate("simulador")}>
-              Ir para Simular fluxo <ArrowRight size={14} />
-            </button>
-          )}
+          <p>Salve um ou mais cenários no Simular fluxo para comparar entrada, mensais, R$/m² e 1ª PRICE lado a lado.</p>
+          <div className="empty-state-cta">
+            {onNavigate && (
+              <button type="button" className="button button-primary button-small" onClick={() => onNavigate("simulador")}>
+                Ir para Simular fluxo <ArrowRight size={14} />
+              </button>
+            )}
+          </div>
         </section>
       ) : (
         <>
@@ -207,7 +305,7 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
               <div className="compare-section-copy">
                 <span className="eyebrow">MONTE SUA SELEÇÃO</span>
                 <h2 id="compare-selection-title">Escolha os cenários</h2>
-                <p>Selecione quantas simulações quiser. Filtre por cliente, empreendimento, bairro ou tipologia.</p>
+                <p>Selecione quantas simulações quiser ou carregue todos os cenários de um cliente em 1 clique.</p>
               </div>
               <div className="compare-selection-actions">
                 <span className="compare-count-pill">
@@ -223,6 +321,25 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                 )}
               </div>
             </div>
+
+            {clientsWithMultipleSims.length > 0 && (
+              <div className="compare-client-shortcuts" role="group" aria-label="Selecionar cenários por cliente">
+                <span>
+                  <Users size={13} /> Seleção rápida:
+                </span>
+                {clientsWithMultipleSims.map(({ client, clientId, ids }) => (
+                  <button
+                    key={clientId}
+                    type="button"
+                    className={`catalog-filter-chip subtle ${ids.every((id) => selectedIds.includes(id)) ? "active" : ""}`}
+                    onClick={() => setSelectedIds(ids)}
+                  >
+                    {client!.name} ({ids.length})
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="compare-filter-bar">
               <label className="compare-search-field">
                 <Search size={16} aria-hidden="true" />
@@ -271,6 +388,8 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                   const client = clientById.get(simulation.clientId);
                   const checked = selectedIds.includes(simulation.id);
                   const price = priceFor(simulation, unit);
+                  const st = normalizeSimulationStatus(simulation.status);
+                  const stMeta = SIMULATION_STATUS_META[st];
                   return (
                     <article className={`compare-select-card ${checked ? "selected" : ""}`} key={simulation.id}>
                       <label className="compare-card-toggle">
@@ -281,7 +400,9 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                           aria-label={`Selecionar ${unit?.project ?? "unidade removida"} para comparação`}
                         />
                         <span className="compare-select-main">
-                          <span className="compare-card-kicker">{unit?.region ?? "REGIÃO NÃO INFORMADA"}</span>
+                          <span className="compare-card-kicker">
+                            {unit?.region ?? "REGIÃO NÃO INFORMADA"} · {stMeta.shortLabel}
+                          </span>
                           <strong>{unit?.project ?? "Unidade removida"}</strong>
                           <small>{unit?.typology || "Tipologia não informada"}</small>
                         </span>
@@ -319,8 +440,8 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                 <span className="eyebrow">LEITURA LADO A LADO</span>
                 <h2 id="compare-results-title">Resumo comparativo</h2>
                 <p>
-                  Indicadores rápidos acima; a matriz abaixo mantém origem, valores, parcelas, premissas e alertas para
-                  conferência.
+                  Destaques nominais e gráfico visual acima; a matriz abaixo mantém origem, valores, parcelas, premissas
+                  e alertas para conferência.
                 </p>
               </div>
               <div className="compare-export-actions no-print">
@@ -350,74 +471,127 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
               </div>
             ) : (
               <>
+                {winners && (
+                  <div className="compare-winners-strip" aria-label="Menores valores nominais entre os cenários selecionados">
+                    {winners.price && (
+                      <div className="winner-pill">
+                        <span><Award size={13} /> Menor preço nominal</span>
+                        <strong>{winners.price.item.unit?.project ?? "—"}</strong>
+                        <small>{formatBRL(winners.price.value)}</small>
+                      </div>
+                    )}
+                    {winners.act && (
+                      <div className="winner-pill">
+                        <span><Award size={13} /> Menor ato robusto</span>
+                        <strong>{winners.act.item.unit?.project ?? "—"}</strong>
+                        <small>{formatBRL(winners.act.value)}</small>
+                      </div>
+                    )}
+                    {winners.monthly && (
+                      <div className="winner-pill">
+                        <span><Award size={13} /> Menor mensal obra</span>
+                        <strong>{winners.monthly.item.unit?.project ?? "—"}</strong>
+                        <small>{formatBRL(winners.monthly.value)}</small>
+                      </div>
+                    )}
+                    {winners.firstPrice && (
+                      <div className="winner-pill">
+                        <span><Award size={13} /> Menor 1ª PRICE</span>
+                        <strong>{winners.firstPrice.item.unit?.project ?? "—"}</strong>
+                        <small>{formatBRL(winners.firstPrice.value)}</small>
+                      </div>
+                    )}
+                    {winners.delivery && (
+                      <div className="winner-pill">
+                        <span><CalendarDays size={13} /> Entrega mais próxima</span>
+                        <strong>{winners.delivery.item.unit?.project ?? "—"}</strong>
+                        <small>
+                          {dateText(
+                            winners.delivery.item.delivery?.year ?? winners.delivery.item.unit?.deliveryYear,
+                            winners.delivery.item.delivery?.month ?? winners.delivery.item.unit?.deliveryMonth,
+                            winners.delivery.item.unit?.deliveryText,
+                          )}
+                        </small>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <ComparisonVisualChart items={chartItems} />
+
                 <div className="comparison-scenario-grid">
-                  {selectedDetails.map(({ simulation, unit, client, price, finance, delivery, calculation, alerts }, index) => (
-                    <article className="comparison-scenario-card" key={simulation.id}>
-                      <div className="comparison-scenario-top">
-                        <span className="comparison-scenario-index">{String(index + 1).padStart(2, "0")}</span>
-                        <span className={`comparison-status ${simulation.origin === "lead_recommendation" ? "draft" : "saved"}`}>
-                          {simulation.origin === "lead_recommendation" ? "Rascunho recomendado" : "Simulação salva"}
-                        </span>
-                      </div>
-                      <h3>{unit?.project ?? "Unidade removida"}</h3>
-                      <p className="comparison-scenario-type">{unit?.typology || "Tipologia não informada"}</p>
-                      <div className="comparison-scenario-location">
-                        <MapPin size={13} />
-                        <span>{unit?.neighborhood || unit?.region || "Bairro não informado"}</span>
-                        <span className="comparison-dot">·</span>
-                        <span>{client?.name || "Sem cliente"}</span>
-                      </div>
-                      <div className="comparison-scenario-metrics">
-                        <div>
-                          <small>PREÇO USADO</small>
-                          <strong>{formatBRL(price)}</strong>
-                        </div>
-                        <div>
-                          <small>FINANCIAMENTO USADO</small>
-                          <strong>{formatBRL(finance.used)}</strong>
-                          <span>
-                            {finance.manualOverride
-                              ? "Override manual >80%"
-                              : finance.capped
-                                ? "Teto indicativo de 80%"
-                                : finance.used === null
-                                  ? "GPM/PRICE pendente"
-                                  : "Valor adotado na simulação"}
+                  {selectedDetails.map(({ simulation, unit, client, price, priceM2, finance, delivery, calculation, alerts }, index) => {
+                    const st = normalizeSimulationStatus(simulation.status);
+                    const stMeta = SIMULATION_STATUS_META[st];
+                    return (
+                      <article className="comparison-scenario-card" key={simulation.id}>
+                        <div className="comparison-scenario-top">
+                          <span className="comparison-scenario-index">{String(index + 1).padStart(2, "0")}</span>
+                          <span className={`comparison-status ${simulation.origin === "lead_recommendation" ? "draft" : "saved"}`}>
+                            {simulation.origin === "lead_recommendation" ? "Rascunho lead" : stMeta.shortLabel}
                           </span>
                         </div>
-                        <div>
-                          <small>1ª PRICE USADA</small>
-                          <strong>{formatBRL(simulation.firstPriceInstallmentCents)}</strong>
-                          <span>
-                            {simulation.gpmReportedFirstPriceInstallmentCents == null
-                              ? "Reportada separadamente: não preservada"
-                              : `GPM reportou ${formatBRL(simulation.gpmReportedFirstPriceInstallmentCents)}`}
-                          </span>
+                        <h3>{unit?.project ?? "Unidade removida"}</h3>
+                        <p className="comparison-scenario-type">{unit?.typology || "Tipologia não informada"}</p>
+                        <div className="comparison-scenario-location">
+                          <MapPin size={13} />
+                          <span>{unit?.neighborhood || unit?.region || "Bairro não informado"}</span>
+                          <span className="comparison-dot">·</span>
+                          <span>{client?.name || "Sem cliente"}</span>
                         </div>
-                        <div>
-                          <small>MENSAL CAIXA · ATO ROBUSTO</small>
-                          <strong>{formatBRL(calculation?.robust?.regularMonthlyCents)}</strong>
-                          <span>
-                            {calculation?.robust?.monthlyCount === null || calculation?.robust?.monthlyCount === undefined
-                              ? "Quantidade pendente"
-                              : `${calculation.robust.monthlyCount} mensais · ${calculation.robust.warnings.length ? "revisar alertas" : "valor calculado"}`}
-                          </span>
+                        <div className="comparison-scenario-metrics">
+                          <div>
+                            <small>PREÇO USADO</small>
+                            <strong>{formatBRL(price)}</strong>
+                            {priceM2 !== null && <span>{formatBRL(priceM2)}/m²</span>}
+                          </div>
+                          <div>
+                            <small>FINANCIAMENTO USADO</small>
+                            <strong>{formatBRL(finance.used)}</strong>
+                            <span>
+                              {finance.manualOverride
+                                ? "Override manual >80%"
+                                : finance.capped
+                                  ? "Teto indicativo de 80%"
+                                  : finance.used === null
+                                    ? "GPM/PRICE pendente"
+                                    : "Valor adotado na simulação"}
+                            </span>
+                          </div>
+                          <div>
+                            <small>1ª PRICE USADA</small>
+                            <strong>{formatBRL(simulation.firstPriceInstallmentCents)}</strong>
+                            <span>
+                              {simulation.gpmReportedFirstPriceInstallmentCents == null
+                                ? "Reportada separadamente: não preservada"
+                                : `GPM reportou ${formatBRL(simulation.gpmReportedFirstPriceInstallmentCents)}`}
+                            </span>
+                          </div>
+                          <div>
+                            <small>MENSAL CAIXA · ATO ROBUSTO</small>
+                            <strong>{formatBRL(calculation?.robust?.regularMonthlyCents)}</strong>
+                            <span>
+                              {calculation?.robust?.monthlyCount === null || calculation?.robust?.monthlyCount === undefined
+                                ? "Quantidade pendente"
+                                : `${calculation.robust.monthlyCount} mensais · ${calculation.robust.warnings.length ? "revisar alertas" : "valor calculado"}`}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                      <div className="comparison-scenario-delivery">
-                        <CalendarDays size={13} />
-                        <span>Entrega: {dateText(delivery?.year ?? unit?.deliveryYear, delivery?.month ?? unit?.deliveryMonth, unit?.deliveryText)}</span>
-                      </div>
-                      <div
-                        className={`comparison-scenario-alerts ${alerts.length ? "has-alerts" : "no-alerts"}`}
-                        role="note"
-                        aria-label={`Alertas da simulação ${unit?.project ?? "sem unidade"}`}
-                      >
-                        <strong>{alerts.length ? `${alerts.length} ponto(s) para revisar` : "Sem alerta calculado"}</strong>
-                        <p>{alerts.slice(0, 2).join(" ") || "Confirme disponibilidade, tabela e condições vigentes antes de apresentar."}</p>
-                      </div>
-                    </article>
-                  ))}
+                        <div className="comparison-scenario-delivery">
+                          <CalendarDays size={13} />
+                          <span>Entrega: {dateText(delivery?.year ?? unit?.deliveryYear, delivery?.month ?? unit?.deliveryMonth, unit?.deliveryText)}</span>
+                        </div>
+                        <div
+                          className={`comparison-scenario-alerts ${alerts.length ? "has-alerts" : "no-alerts"}`}
+                          role="note"
+                          aria-label={`Alertas da simulação ${unit?.project ?? "sem unidade"}`}
+                        >
+                          <strong>{alerts.length ? `${alerts.length} ponto(s) para revisar` : "Sem alerta calculado"}</strong>
+                          <p>{alerts.slice(0, 2).join(" ") || "Confirme disponibilidade, tabela e condições vigentes antes de apresentar."}</p>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
 
                 <div className="comparison-matrix-heading">
@@ -425,7 +599,19 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                     <span className="eyebrow">CONFERÊNCIA DETALHADA</span>
                     <h3>Dados, parcelas e alertas</h3>
                   </div>
-                  <span className="no-print">Role horizontalmente para ver todos os cenários</span>
+                  <div className="comparison-matrix-controls no-print">
+                    {selectedDetails.length >= 2 && (
+                      <label className="check-field compact-check">
+                        <input
+                          type="checkbox"
+                          checked={onlyDifferences}
+                          onChange={(e) => setOnlyDifferences(e.target.checked)}
+                        />
+                        <span>Mostrar apenas diferenças</span>
+                      </label>
+                    )}
+                    <span>Role horizontalmente para ver todos os cenários</span>
+                  </div>
                 </div>
                 <div className="comparison-scroll" role="region" aria-label="Matriz detalhada da comparação" tabIndex={0}>
                   <table className="comparison-table">
@@ -442,162 +628,235 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                       </tr>
                     </thead>
                     <tbody>
-                      <tr>
-                        <th scope="row">Cliente</th>
-                        {selectedDetails.map(({ simulation, client }) => (
-                          <td key={simulation.id}>{client?.name || "Sem cliente"}</td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">Preço usado</th>
-                        {selectedDetails.map(({ simulation, unit, price }) => (
-                          <td key={simulation.id}>
-                            <strong>{formatBRL(price)}</strong>
-                            {simulation.priceOverrideCents !== null && <small>Ajustado nesta simulação</small>}
-                            {unit?.source && (
-                              <small>
-                                Fonte: {unit.source}
-                                {unit.sourceDate ? ` · ${unit.sourceDate}` : ""}
-                              </small>
-                            )}
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">Entrega</th>
-                        {selectedDetails.map(({ simulation, unit, delivery }) => {
-                          const note =
-                            simulation.deliveryOverride || unit?.deliveryDateSource === "simulation"
-                              ? "Premissa do simulador; confirmar"
-                              : unit?.deliveryDateSource === "manual"
-                                ? "Informada manualmente; confirmar"
-                                : "";
-                          return (
+                      {shouldShowRow(selectedDetails.map((d) => d.client?.name || "Sem cliente")) && (
+                        <tr>
+                          <th scope="row">Cliente</th>
+                          {selectedDetails.map(({ simulation, client }) => (
+                            <td key={simulation.id}>{client?.name || "Sem cliente"}</td>
+                          ))}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.price)) && (
+                        <tr>
+                          <th scope="row">Preço usado</th>
+                          {selectedDetails.map(({ simulation, unit, price }) => {
+                            const isBest = Boolean(winners?.price && price !== null && price === winners.price.value);
+                            return (
+                              <td key={simulation.id} className={isBest ? "comparison-win-cell" : ""}>
+                                <strong>{formatBRL(price)}</strong>
+                                {isBest && <small className="comparison-best">Menor preço nominal</small>}
+                                {simulation.priceOverrideCents !== null && <small>Ajustado nesta simulação</small>}
+                                {unit?.source && (
+                                  <small>
+                                    Fonte: {unit.source}
+                                    {unit.sourceDate ? ` · ${unit.sourceDate}` : ""}
+                                  </small>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.priceM2)) && (
+                        <tr>
+                          <th scope="row">Valor referencial / m²</th>
+                          {selectedDetails.map(({ simulation, priceM2, unit }) => (
                             <td key={simulation.id}>
-                              {dateText(delivery?.year ?? unit?.deliveryYear, delivery?.month ?? unit?.deliveryMonth, unit?.deliveryText)}
-                              {note && <small className="comparison-warning">{note}</small>}
+                              <strong>{priceM2 !== null ? `${formatBRL(priceM2)}/m²` : "—"}</strong>
+                              {unit?.areaM2 && <small>{unit.areaM2} m²</small>}
                             </td>
-                          );
-                        })}
-                      </tr>
-                      <tr>
-                        <th scope="row">Fonte / data</th>
-                        {selectedDetails.map(({ simulation, unit }) => (
-                          <td key={simulation.id}>
-                            {unit?.source || "Não informada"}
-                            <small>{unit?.sourceDate || "Data não informada"}</small>
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">Modalidade</th>
-                        {selectedDetails.map(({ simulation }) => (
-                          <td key={simulation.id}>
-                            Caixa{simulation.includeDirect ? " + Tabela Direta" : ""}
-                            {simulation.origin === "lead_recommendation" && <small>Rascunho recomendado</small>}
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">Financiamento informado / usado</th>
-                        {selectedDetails.map(({ simulation, finance }) => (
-                          <td key={simulation.id}>
-                            {finance.reported === null ? (
-                              <strong>GPM reportado: não preservado separadamente</strong>
-                            ) : (
-                              <strong>GPM reportou: {formatBRL(finance.reported)}</strong>
-                            )}
-                            {finance.entered === null ? (
-                              <small>Valor adotado na simulação: pendente</small>
-                            ) : (
-                              <small>Valor registrado na simulação: {formatBRL(finance.entered)}</small>
-                            )}
-                            {finance.manualOverride ? (
-                              <small className="comparison-warning">
-                                Usado: {formatBRL(finance.used)} · override manual acima de 80%; confirmar com a Caixa
-                              </small>
-                            ) : finance.capped ? (
-                              <small>Usado: {formatBRL(finance.used)} · teto automático de 80%</small>
-                            ) : finance.used !== null ? (
-                              <small>Valor usado: {formatBRL(finance.used)}</small>
-                            ) : null}
-                            {simulation.gpmReportedPriceReferenceCents != null && (
-                              <small>Base GPM: {formatBRL(simulation.gpmReportedPriceReferenceCents)}</small>
-                            )}
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">1ª parcela PRICE usada / reportada</th>
-                        {selectedDetails.map(({ simulation }) => (
-                          <td key={simulation.id}>
-                            <strong>Usada na simulação: {formatBRL(simulation.firstPriceInstallmentCents)}</strong>
-                            {simulation.gpmReportedFirstPriceInstallmentCents != null ? (
-                              <small>
-                                GPM reportou: {formatBRL(simulation.gpmReportedFirstPriceInstallmentCents)}
-                                {simulation.gpmReportedPriceReferenceCents
-                                  ? ` · base ${formatBRL(simulation.gpmReportedPriceReferenceCents)}`
-                                  : ""}
-                              </small>
-                            ) : (
-                              <small>Valor reportado separadamente: não preservado</small>
-                            )}
-                            {simulation.gpmReportedFirstPriceInstallmentCents != null &&
-                              simulation.gpmReportedFirstPriceInstallmentCents !== simulation.firstPriceInstallmentCents && (
-                                <small>Diferença: estimativa proporcional/ajuste manual, não novo cálculo bancário</small>
+                          ))}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.docRj)) && (
+                        <tr>
+                          <th scope="row">Doc. estimada RJ (4,5% ref.)</th>
+                          {selectedDetails.map(({ simulation, docRj }) => (
+                            <td key={simulation.id}>
+                              <strong>{docRj !== null ? formatBRL(docRj) : "—"}</strong>
+                              <small>ITBI 3% + RGI 1,5% (fora do preço)</small>
+                            </td>
+                          ))}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => dateText(d.delivery?.year ?? d.unit?.deliveryYear, d.delivery?.month ?? d.unit?.deliveryMonth, d.unit?.deliveryText))) && (
+                        <tr>
+                          <th scope="row">Entrega</th>
+                          {selectedDetails.map(({ simulation, unit, delivery, delivScore }) => {
+                            const isBest = Boolean(winners?.delivery && delivScore !== null && delivScore === winners.delivery.value);
+                            const note =
+                              simulation.deliveryOverride || unit?.deliveryDateSource === "simulation"
+                                ? "Premissa do simulador; confirmar"
+                                : unit?.deliveryDateSource === "manual"
+                                  ? "Informada manualmente; confirmar"
+                                  : "";
+                            return (
+                              <td key={simulation.id} className={isBest ? "comparison-win-cell" : ""}>
+                                {dateText(delivery?.year ?? unit?.deliveryYear, delivery?.month ?? unit?.deliveryMonth, unit?.deliveryText)}
+                                {isBest && <small className="comparison-best">Entrega mais próxima</small>}
+                                {note && <small className="comparison-warning">{note}</small>}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => `${d.unit?.source ?? ""}|${d.unit?.sourceDate ?? ""}`)) && (
+                        <tr>
+                          <th scope="row">Fonte / data</th>
+                          {selectedDetails.map(({ simulation, unit }) => (
+                            <td key={simulation.id}>
+                              {unit?.source || "Não informada"}
+                              <small>{unit?.sourceDate || "Data não informada"}</small>
+                            </td>
+                          ))}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.simulation.includeDirect)) && (
+                        <tr>
+                          <th scope="row">Modalidade</th>
+                          {selectedDetails.map(({ simulation }) => (
+                            <td key={simulation.id}>
+                              Caixa{simulation.includeDirect ? " + Tabela Direta" : ""}
+                              {simulation.origin === "lead_recommendation" && <small>Rascunho recomendado</small>}
+                            </td>
+                          ))}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.finance.used)) && (
+                        <tr>
+                          <th scope="row">Financiamento informado / usado</th>
+                          {selectedDetails.map(({ simulation, finance }) => (
+                            <td key={simulation.id}>
+                              {finance.reported === null ? (
+                                <strong>GPM reportado: não preservado separadamente</strong>
+                              ) : (
+                                <strong>GPM reportou: {formatBRL(finance.reported)}</strong>
                               )}
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">Ato mínimo comparativo (2,5%)</th>
-                        {selectedDetails.map(({ simulation, price, calculation }) => (
-                          <td key={simulation.id}>
-                            {price !== null ? formatBRL(calculation?.minimumActCents ?? Math.round(price * 0.025)) : "Pendente"}
-                            {calculation?.robust && <small>Ato Caixa robusto: {formatBRL(calculation.robust.actCents)}</small>}
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">Mensais Caixa · ato robusto</th>
-                        {selectedDetails.map(({ simulation, calculation }) => (
-                          <td key={simulation.id}>
-                            {flowText(calculation?.robust)}
-                            <small>Fluxo separado da prestação PRICE</small>
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">Mensais Caixa · ato mínimo</th>
-                        {selectedDetails.map(({ simulation, calculation }) => (
-                          <td key={simulation.id}>{flowText(calculation?.minimum)}</td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">Tabela Direta · pré-chaves</th>
-                        {selectedDetails.map(({ simulation, calculation }) => (
-                          <td key={simulation.id}>
-                            {simulation.includeDirect && calculation
-                              ? `${calculation.directPrePercent}% · ${formatBRL(calculation.directPreCents)}`
-                              : "Não incluída"}
-                            {simulation.includeDirect && <small>{flowText(calculation?.directRobust)}</small>}
-                            {simulation.includeDirect && calculation && !calculation.directVisible && (
-                              <small className="comparison-warning">Não apresentar como oferta viável: {calculation.directReason}</small>
-                            )}
-                          </td>
-                        ))}
-                      </tr>
-                      <tr>
-                        <th scope="row">Tabela Direta · pós-chaves</th>
-                        {selectedDetails.map(({ simulation, calculation }) => (
-                          <td key={simulation.id}>
-                            {simulation.includeDirect && calculation
-                              ? `${formatBRL(calculation.directPostCents)} · ${calculation.directPostPercent}%`
-                              : "Não incluída"}
-                            <small>Somente montante, sem prazo presumido</small>
-                          </td>
-                        ))}
-                      </tr>
+                              {finance.entered === null ? (
+                                <small>Valor adotado na simulação: pendente</small>
+                              ) : (
+                                <small>Valor registrado na simulação: {formatBRL(finance.entered)}</small>
+                              )}
+                              {finance.manualOverride ? (
+                                <small className="comparison-warning">
+                                  Usado: {formatBRL(finance.used)} · override manual acima de 80%; confirmar com a Caixa
+                                </small>
+                              ) : finance.capped ? (
+                                <small>Usado: {formatBRL(finance.used)} · teto automático de 80%</small>
+                              ) : finance.used !== null ? (
+                                <small>Valor usado: {formatBRL(finance.used)}</small>
+                              ) : null}
+                              {simulation.gpmReportedPriceReferenceCents != null && (
+                                <small>Base GPM: {formatBRL(simulation.gpmReportedPriceReferenceCents)}</small>
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.simulation.firstPriceInstallmentCents)) && (
+                        <tr>
+                          <th scope="row">1ª parcela PRICE usada / reportada</th>
+                          {selectedDetails.map(({ simulation }) => {
+                            const isBest = Boolean(
+                              winners?.firstPrice &&
+                                simulation.firstPriceInstallmentCents !== null &&
+                                simulation.firstPriceInstallmentCents === winners.firstPrice.value,
+                            );
+                            return (
+                              <td key={simulation.id} className={isBest ? "comparison-win-cell" : ""}>
+                                <strong>Usada na simulação: {formatBRL(simulation.firstPriceInstallmentCents)}</strong>
+                                {isBest && <small className="comparison-best">Menor 1ª PRICE nominal</small>}
+                                {simulation.gpmReportedFirstPriceInstallmentCents != null ? (
+                                  <small>
+                                    GPM reportou: {formatBRL(simulation.gpmReportedFirstPriceInstallmentCents)}
+                                    {simulation.gpmReportedPriceReferenceCents
+                                      ? ` · base ${formatBRL(simulation.gpmReportedPriceReferenceCents)}`
+                                      : ""}
+                                  </small>
+                                ) : (
+                                  <small>Valor reportado separadamente: não preservado</small>
+                                )}
+                                {simulation.gpmReportedFirstPriceInstallmentCents != null &&
+                                  simulation.gpmReportedFirstPriceInstallmentCents !== simulation.firstPriceInstallmentCents && (
+                                    <small>Diferença: estimativa proporcional/ajuste manual, não novo cálculo bancário</small>
+                                  )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.calculation?.robust?.actCents ?? d.price)) && (
+                        <tr>
+                          <th scope="row">Ato robusto / mínimo (2,5%)</th>
+                          {selectedDetails.map(({ simulation, price, calculation }) => {
+                            const actVal = calculation?.robust?.actCents;
+                            const isBest = Boolean(winners?.act && actVal !== undefined && actVal === winners.act.value);
+                            return (
+                              <td key={simulation.id} className={isBest ? "comparison-win-cell" : ""}>
+                                <strong>{actVal !== undefined ? formatBRL(actVal) : "Pendente"}</strong>
+                                {isBest && <small className="comparison-best">Menor ato robusto</small>}
+                                <small>
+                                  Mínimo 2,5%:{" "}
+                                  {price !== null ? formatBRL(calculation?.minimumActCents ?? Math.round(price * 0.025)) : "Pendente"}
+                                </small>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.calculation?.robust?.regularMonthlyCents)) && (
+                        <tr>
+                          <th scope="row">Mensais Caixa · ato robusto</th>
+                          {selectedDetails.map(({ simulation, calculation }) => {
+                            const mVal = calculation?.robust?.regularMonthlyCents;
+                            const isBest = Boolean(winners?.monthly && mVal !== null && mVal !== undefined && mVal === winners.monthly.value);
+                            return (
+                              <td key={simulation.id} className={isBest ? "comparison-win-cell" : ""}>
+                                {flowText(calculation?.robust)}
+                                {isBest && <small className="comparison-best">Menor mensal nominal na obra</small>}
+                                <small>Fluxo separado da prestação PRICE</small>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.calculation?.minimum?.regularMonthlyCents)) && (
+                        <tr>
+                          <th scope="row">Mensais Caixa · ato mínimo</th>
+                          {selectedDetails.map(({ simulation, calculation }) => (
+                            <td key={simulation.id}>{flowText(calculation?.minimum)}</td>
+                          ))}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.calculation?.directPreCents)) && (
+                        <tr>
+                          <th scope="row">Tabela Direta · pré-chaves</th>
+                          {selectedDetails.map(({ simulation, calculation }) => (
+                            <td key={simulation.id}>
+                              {simulation.includeDirect && calculation
+                                ? `${calculation.directPrePercent}% · ${formatBRL(calculation.directPreCents)}`
+                                : "Não incluída"}
+                              {simulation.includeDirect && <small>{flowText(calculation?.directRobust)}</small>}
+                              {simulation.includeDirect && calculation && !calculation.directVisible && (
+                                <small className="comparison-warning">Não apresentar como oferta viável: {calculation.directReason}</small>
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      )}
+                      {shouldShowRow(selectedDetails.map((d) => d.calculation?.directPostCents)) && (
+                        <tr>
+                          <th scope="row">Tabela Direta · pós-chaves</th>
+                          {selectedDetails.map(({ simulation, calculation }) => (
+                            <td key={simulation.id}>
+                              {simulation.includeDirect && calculation
+                                ? `${formatBRL(calculation.directPostCents)} · ${calculation.directPostPercent}%`
+                                : "Não incluída"}
+                              <small>Somente montante, sem prazo presumido</small>
+                            </td>
+                          ))}
+                        </tr>
+                      )}
                       <tr>
                         <th scope="row">Alertas / pendências do cenário</th>
                         {selectedDetails.map(({ simulation, alerts }) => (

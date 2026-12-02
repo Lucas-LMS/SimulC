@@ -37,7 +37,13 @@ import {
 } from "../lib/storage";
 import { duplicateSimulationRecord, makeNewSimulation } from "../lib/simulations";
 import Dashboard from "../components/Dashboard";
-import { getLocalMaterialBlob, listAutomaticBackups, saveAutomaticBackup, type AutomaticBackup } from "../lib/fileStore";
+import {
+  getLocalMaterialBlob,
+  listAutomaticBackups,
+  listProjectCovers,
+  saveAutomaticBackup,
+  type AutomaticBackup,
+} from "../lib/fileStore";
 import type { User } from "firebase/auth";
 
 const SimulatorPage = lazy(() => import("../components/SimulatorPage"));
@@ -84,16 +90,18 @@ const CLOUD_EVER_CONNECTED_KEY = "cury-cloud-enabled-v1";
 const AUTO_BACKUP_INTERVAL_MS = 5 * 60 * 1000;
 
 const NAVIGATION = [
-  { id: "inicio" as const, title: "Visão geral", icon: HomeIcon },
-  { id: "simulador" as const, title: "Simular fluxo", icon: Calculator },
-  { id: "clientes" as const, title: "Clientes", icon: Users },
-  { id: "catalogo" as const, title: "Empreendimentos", icon: Landmark },
-  { id: "importar" as const, title: "Importar tabela", icon: FileSpreadsheet },
-  { id: "biblioteca" as const, title: "Biblioteca privada", icon: FolderLock },
-  { id: "apoio" as const, title: "Apoio interno", icon: BookOpenCheck },
-  { id: "recomendacoes" as const, title: "Recomendações", icon: WalletCards },
-  { id: "comparar" as const, title: "Comparar simulações", icon: ArrowLeftRight },
+  { id: "inicio" as const, title: "Visão geral", icon: HomeIcon, group: "ATENDIMENTO" },
+  { id: "simulador" as const, title: "Simular fluxo", icon: Calculator, group: "ATENDIMENTO" },
+  { id: "clientes" as const, title: "Clientes", icon: Users, group: "ATENDIMENTO" },
+  { id: "catalogo" as const, title: "Empreendimentos", icon: Landmark, group: "PORTFÓLIO & BASE" },
+  { id: "importar" as const, title: "Importar tabela", icon: FileSpreadsheet, group: "PORTFÓLIO & BASE" },
+  { id: "biblioteca" as const, title: "Biblioteca privada", icon: FolderLock, group: "PORTFÓLIO & BASE" },
+  { id: "apoio" as const, title: "Apoio interno", icon: BookOpenCheck, group: "PORTFÓLIO & BASE" },
+  { id: "recomendacoes" as const, title: "Recomendações", icon: WalletCards, group: "DECISÃO" },
+  { id: "comparar" as const, title: "Comparar simulações", icon: ArrowLeftRight, group: "DECISÃO" },
 ];
+
+const NAV_GROUPS = ["ATENDIMENTO", "PORTFÓLIO & BASE", "DECISÃO"] as const;
 
 const readPageFromHash = (): PageKey => {
   const hash = window.location.hash.replace(/^#\/?/, "") as PageKey;
@@ -153,24 +161,28 @@ function AppSidebar({
           <X size={18} />
         </button>
       </div>
-      <div className="sidebar-caption">ESPAÇO DE TRABALHO</div>
       <nav className="sidebar-nav" aria-label="Navegação principal">
-        {NAVIGATION.map(({ id, title, icon: Icon }) => {
-          const badge = counts?.[id];
-          return (
-            <button
-              key={id}
-              className={`nav-item ${page === id ? "active" : ""}`}
-              aria-current={page === id ? "page" : undefined}
-              onClick={() => setPage(id)}
-            >
-              <Icon size={18} strokeWidth={1.8} />
-              <span>{title}</span>
-              {badge !== undefined && badge > 0 && <span className="nav-badge">{badge}</span>}
-              {page === id && <span className="nav-current" />}
-            </button>
-          );
-        })}
+        {NAV_GROUPS.map((group) => (
+          <div className="sidebar-group" key={group}>
+            <div className="sidebar-group-label">{group}</div>
+            {NAVIGATION.filter((item) => item.group === group).map(({ id, title, icon: Icon }) => {
+              const badge = counts?.[id];
+              return (
+                <button
+                  key={id}
+                  className={`nav-item ${page === id ? "active" : ""}`}
+                  aria-current={page === id ? "page" : undefined}
+                  onClick={() => setPage(id)}
+                >
+                  <Icon size={17} strokeWidth={1.85} />
+                  <span>{title}</span>
+                  {badge !== undefined && badge > 0 && <span className="nav-badge">{badge}</span>}
+                  {page === id && <span className="nav-current" />}
+                </button>
+              );
+            })}
+          </div>
+        ))}
       </nav>
       <div className="sidebar-bottom">
         <div className="local-status">
@@ -504,7 +516,18 @@ export default function Home() {
   const [cloudStatus, setCloudStatus] = useState<"off" | "loading" | "syncing" | "synced" | "error">("off");
   const [cloudError, setCloudError] = useState("");
   const [toast, setToast] = useState<AppToast | null>(null);
+  const [projectCovers, setProjectCovers] = useState<Record<string, string>>({});
   const toastTimerRef = useRef<number | null>(null);
+
+  const reloadProjectCovers = useCallback(() => {
+    void listProjectCovers()
+      .then(setProjectCovers)
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    reloadProjectCovers();
+  }, [reloadProjectCovers]);
   const lastAutoBackupRef = useRef<number>(0);
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -922,15 +945,17 @@ export default function Home() {
                       : ""
                 }`}
               />
-              {cloudUser
-                ? cloudStatus === "synced"
-                  ? "Sincronizado na nuvem"
-                  : cloudStatus === "error"
-                    ? "Erro na nuvem · backup local"
-                    : cloudStatus === "loading"
-                      ? "Carregando nuvem…"
-                      : "Sincronizando…"
-                : "Salvo no dispositivo"}
+              <span className="save-indicator-text">
+                {cloudUser
+                  ? cloudStatus === "synced"
+                    ? "Nuvem sincronizada"
+                    : cloudStatus === "error"
+                      ? "Erro nuvem · local"
+                      : cloudStatus === "loading"
+                        ? "Carregando…"
+                        : "Sincronizando…"
+                  : "Salvo localmente"}
+              </span>
             </span>
             <button
               className="icon-button theme-toggle"
@@ -980,6 +1005,8 @@ export default function Home() {
                   setActiveClientId(client.id);
                 }}
                 onOpenMaterial={openPrivateMaterial}
+                onNavigate={setPage}
+                projectCovers={projectCovers}
                 onNotify={notify}
               />
             )}
@@ -989,6 +1016,7 @@ export default function Home() {
                 setWorkspace={setWorkspace}
                 onSimulate={(clientId) => startSimulation(clientId)}
                 onLoadSimulation={loadSimulation}
+                onNavigate={setPage}
                 onNotify={notify}
               />
             )}
@@ -998,6 +1026,7 @@ export default function Home() {
                 setWorkspace={setWorkspace}
                 onSimulate={(propertyId) => startSimulation(activeClientId, propertyId)}
                 onOpenMaterial={openPrivateMaterial}
+                projectCovers={projectCovers}
                 onNavigate={setPage}
                 onNotify={notify}
               />
@@ -1009,6 +1038,8 @@ export default function Home() {
                 setWorkspace={setWorkspace}
                 cloudUser={cloudUser}
                 onLogin={connectGoogle}
+                projectCovers={projectCovers}
+                onCoversUpdated={reloadProjectCovers}
                 onNotify={notify}
               />
             )}

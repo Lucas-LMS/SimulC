@@ -5,11 +5,18 @@ import {
   detectMaterialCategory,
   matchMaterialToProject,
   materialsForProject,
+  reclassifyMaterials,
   sanitizeExternalDriveUrl,
 } from "../materials";
 import { inferMaterialMimeType } from "../fileStore";
-import { cleanNeighborhood, formatUnitCompactSubtitle, groupCatalogByProject } from "../catalogGroups";
+import {
+  cleanNeighborhood,
+  formatUnitCompactSubtitle,
+  groupCatalogByProject,
+  unitPricePerM2Cents,
+} from "../catalogGroups";
 import { evaluateUnitGovernance } from "../catalogGovernance";
+import { extractCandidates } from "../importFiles";
 import { sanitizeWorkspace } from "../storage";
 
 describe("materials (Camada 2 - Biblioteca Privada)", () => {
@@ -116,5 +123,84 @@ describe("materials (Camada 2 - Biblioteca Privada)", () => {
     expect(cleanNeighborhood("Recreio")).toBe("Recreio");
     const sampleWithParking = initialPortfolio.find((u) => /c\/\s*vaga/i.test(u.typology) && u.parking === true)!;
     expect(formatUnitCompactSubtitle(sampleWithParking)).not.toContain("c/ vaga");
+
+    // Vaga avulsa não deve derrubar o "a partir de" do empreendimento
+    const pontal = groups.find((g) => g.project === "Orla Recreio - Condomínio Praia do Pontal")!;
+    expect(pontal.minPriceCents).toBe(41000000);
+    expect(pontal.minPricePerM2Cents).toBeGreaterThan(500000);
+
+    // Promoções e preço anterior detectados
+    const novaOlaria = groups.find((g) => g.project === "Nova Olaria 1 e 2")!;
+    expect(novaOlaria.isPromotional).toBe(true);
+    expect(novaOlaria.promoPreviousPriceCents).toBe(23675000);
+    expect(unitPricePerM2Cents(novaOlaria.units[0])).toBe(Math.round(23190000 / 38));
+  });
+
+  it("prevents false-positive Nova Olaria matches and reclassifies legacy items", () => {
+    expect(matchMaterialToProject("tabela nova 26.08.26-10-16.pdf", initialPortfolio)).toBe("Geral");
+    expect(matchMaterialToProject("RANKING NOVA IRAJÁ NOVEMBRO.pdf", initialPortfolio)).toBe("Geral");
+    expect(matchMaterialToProject("11-26 - RAMOS - Nova Leolpodina.pdf", initialPortfolio)).toBe("Nova Leopoldina - Ramos");
+    expect(matchMaterialToProject("11-26 - OLARIA - NOVA OLARIA.pdf", initialPortfolio)).toBe("Nova Olaria 1 e 2");
+    expect(matchMaterialToProject("Masterplan - Nova Olaria.pdf", initialPortfolio)).toBe("Nova Olaria 1 e 2");
+
+    const legacy: PrivateMaterialItem[] = [
+      {
+        id: "a",
+        name: "RANKING NOVA IRAJÁ NOVEMBRO.pdf",
+        category: "tabelas",
+        projectKey: "Nova Olaria 1 e 2",
+        storagePath: "local/a.pdf",
+        sizeBytes: 1000,
+        mimeType: "application/pdf",
+        uploadedAt: "2026-12-01T10:00:00Z",
+      },
+      {
+        id: "b",
+        name: "11-26 - RAMOS - Nova Leolpodina.pdf",
+        category: "tabelas",
+        projectKey: "Nova Olaria 1 e 2",
+        storagePath: "local/b.pdf",
+        sizeBytes: 1000,
+        mimeType: "application/pdf",
+        uploadedAt: "2026-12-01T10:00:00Z",
+      },
+      {
+        id: "c",
+        name: "Masterplan - Nova Olaria.pdf",
+        category: "masterplans",
+        projectKey: "Nova Olaria 1 e 2",
+        storagePath: "local/c.pdf",
+        sizeBytes: 1000,
+        mimeType: "application/pdf",
+        uploadedAt: "2026-12-01T10:00:00Z",
+      },
+    ];
+    const items = reclassifyMaterials(legacy, initialPortfolio);
+    expect(items.find((i) => i.id === "a")?.projectKey).toBe("Geral");
+    expect(items.find((i) => i.id === "b")?.projectKey).toBe("Nova Leopoldina - Ramos");
+    expect(items.find((i) => i.id === "c")?.projectKey).toBe("Nova Olaria 1 e 2");
+  });
+
+  it("extracts smart typology, area, parking and appraisal hints from table text", () => {
+    const sample = [
+      "2Q Suíte c/ vaga 54 m² Entrega 02/2027 R$ 439.000,00 Avaliação MCMV R$ 450.000,00",
+      "Studio s/ vaga 32 m² 2028 R$ 324.818,91",
+    ].join("\n");
+    const rows = extractCandidates(sample);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].typology).toBe("2Q Suíte c/ vaga");
+    expect(rows[0].areaM2).toBe(54);
+    expect(rows[0].bedrooms).toBe(2);
+    expect(rows[0].parking).toBe(true);
+    expect(rows[0].deliveryMonth).toBe(2);
+    expect(rows[0].deliveryYear).toBe(2027);
+    expect(rows[0].priceCents).toBe(43900000);
+    expect(rows[0].appraisalCents?.mcmv).toBe(45000000);
+    expect(rows[0].confirmed).toBe(false);
+
+    expect(rows[1].typology).toBe("Studio s/ vaga");
+    expect(rows[1].areaM2).toBe(32);
+    expect(rows[1].parking).toBe(false);
+    expect(rows[1].deliveryYear).toBe(2028);
   });
 });

@@ -2,14 +2,19 @@ import { useMemo, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
+  BellRing,
+  Building2,
   Calculator,
   Clock3,
   Copy,
   FileImage,
+  FileSpreadsheet,
   Landmark,
+  MessageSquare,
   Plus,
   Search,
   Trash2,
+  UserPlus,
   Users,
 } from "lucide-react";
 import type { SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
@@ -34,6 +39,20 @@ interface Props {
 
 const dateFormatter = new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium" });
 const weekdayFormatter = new Intl.DateTimeFormat("pt-BR", { weekday: "long", day: "numeric", month: "long" });
+
+const daysSince = (iso: string): number => {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return 0;
+  return Math.max(0, Math.floor((Date.now() - ts) / 86400000));
+};
+
+const whatsappLink = (phone: string, text: string): string => {
+  const digits = phone.replace(/\D/g, "");
+  const normalized = digits ? (digits.startsWith("55") ? digits : `55${digits}`) : "";
+  return normalized
+    ? `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`
+    : `https://wa.me/?text=${encodeURIComponent(text)}`;
+};
 
 export default function Dashboard({
   workspace,
@@ -63,6 +82,14 @@ export default function Dashboard({
   );
   const catalogHealth = useMemo(() => summarizeCatalogGovernance(workspace.portfolio), [workspace.portfolio]);
 
+  const clientById = useMemo(() => new Map(workspace.clients.map((c) => [c.id, c])), [workspace.clients]);
+  const unitById = useMemo(() => new Map(workspace.portfolio.map((u) => [u.id, u])), [workspace.portfolio]);
+
+  const simulationPrice = (item: SimulationRecord) => {
+    const unit = unitById.get(item.propertyId);
+    return item.priceOverrideCents ?? unit?.priceCents ?? unit?.priceLowCents ?? null;
+  };
+
   const statusCounts = useMemo(() => {
     const counts: Record<SimulationStatus, number> = {
       rascunho: 0,
@@ -79,8 +106,54 @@ export default function Dashboard({
     return counts;
   }, [workspace.simulations, manualSimulations, showDrafts]);
 
-  const clientById = useMemo(() => new Map(workspace.clients.map((c) => [c.id, c])), [workspace.clients]);
-  const unitById = useMemo(() => new Map(workspace.portfolio.map((u) => [u.id, u])), [workspace.portfolio]);
+  const pipelineMetrics = useMemo(() => {
+    let activeVgvCents = 0;
+    let sentVgvCents = 0;
+    let closedVgvCents = 0;
+    let pricedCount = 0;
+    let totalPricedCents = 0;
+
+    for (const sim of manualSimulations) {
+      const price = simulationPrice(sim) ?? 0;
+      const st = normalizeSimulationStatus(sim.status);
+      if (price > 0) {
+        pricedCount += 1;
+        totalPricedCents += price;
+      }
+      if (st === "negociacao" || st === "pasta") activeVgvCents += price;
+      if (st === "enviada") sentVgvCents += price;
+      if (st === "fechada") closedVgvCents += price;
+    }
+
+    return {
+      activeVgvCents,
+      sentVgvCents,
+      closedVgvCents,
+      avgTicketCents: pricedCount > 0 ? Math.round(totalPricedCents / pricedCount) : 0,
+      inProgressCount: statusCounts.enviada + statusCounts.negociacao + statusCounts.pasta,
+    };
+  }, [manualSimulations, unitById, statusCounts]);
+
+  const followUps = useMemo(() => {
+    return manualSimulations
+      .filter((sim) => {
+        const st = normalizeSimulationStatus(sim.status);
+        if (st === "fechada" || st === "perdida") return false;
+        return Boolean(sim.nextStep?.trim()) || daysSince(sim.updatedAt) >= 3;
+      })
+      .sort((a, b) => {
+        const aHasStep = a.nextStep?.trim() ? 0 : 1;
+        const bHasStep = b.nextStep?.trim() ? 0 : 1;
+        if (aHasStep !== bHasStep) return aHasStep - bHasStep;
+        return a.updatedAt.localeCompare(b.updatedAt);
+      })
+      .slice(0, 4);
+  }, [manualSimulations]);
+
+  const clientsWithoutSimulation = useMemo(() => {
+    const withSim = new Set(workspace.simulations.map((s) => s.clientId).filter(Boolean));
+    return workspace.clients.filter((c) => !withSim.has(c.id)).slice(0, 4);
+  }, [workspace.clients, workspace.simulations]);
 
   const filteredSimulations = useMemo(() => {
     const term = simSearch.trim().toLocaleLowerCase("pt-BR");
@@ -100,15 +173,12 @@ export default function Dashboard({
 
   const visibleSimulations = showAll ? filteredSimulations : filteredSimulations.slice(0, 8);
   const currentDate = useMemo(() => weekdayFormatter.format(new Date()), []);
+  const funnelTotal = Math.max(1, (showDrafts ? workspace.simulations : manualSimulations).length);
 
   const clientName = (id: string) => clientById.get(id)?.name || "Cliente sem identificação";
   const propertyLabel = (id: string) => {
     const property = unitById.get(id);
     return property ? `${property.project} · ${property.typology}` : "Imóvel removido do catálogo";
-  };
-  const simulationPrice = (item: SimulationRecord) => {
-    const unit = unitById.get(item.propertyId);
-    return item.priceOverrideCents ?? unit?.priceCents ?? unit?.priceLowCents ?? null;
   };
   const dateLabel = (value: string) => {
     try {
@@ -130,27 +200,48 @@ export default function Dashboard({
             <br />
             <em>Abra a conversa.</em>
           </h1>
-          <p>Simule o fluxo, acompanhe o funil de propostas e apresente cada parcela com clareza.</p>
+          <p>Simule o fluxo, acompanhe o funil de propostas e apresente cada parcela com clareza editorial.</p>
           <div className="welcome-actions">
             <button className="button button-light" onClick={onNewSimulation}>
               <Plus size={17} /> Nova simulação
+            </button>
+            <button className="button button-welcome-ghost" onClick={() => onNavigate("catalogo")}>
+              <Building2 size={15} /> Empreendimentos
             </button>
             <button className="button button-welcome-ghost" onClick={() => onNavigate("comparar")}>
               Comparar cenários <ArrowRight size={15} />
             </button>
           </div>
         </div>
-        <div className="welcome-art" aria-hidden="true">
-          <div className="art-line art-line-one" />
-          <div className="art-line art-line-two" />
-          <div className="art-orbit">
-            <span className="orbit-dot" />
-            <span className="orbit-mark">CHAVES</span>
+        <div className="welcome-pipeline-card" aria-label="Resumo executivo do funil">
+          <div className="welcome-pipeline-head">
+            <span>PANORAMA DO FUNIL</span>
+            <strong>{manualSimulations.length.toString().padStart(2, "0")} propostas</strong>
           </div>
-          <div className="art-number">{manualSimulations.length.toString().padStart(2, "0")}</div>
-          <div className="art-label">PROPOSTAS SALVAS</div>
-          <div className="art-bottom">
-            CONTAS CLARAS <i>·</i> DECISÕES SEGURAS
+          <div className="welcome-pipeline-grid">
+            <div className="welcome-pipe-metric">
+              <small>EM NEGOCIAÇÃO / PASTA</small>
+              <strong>{pipelineMetrics.activeVgvCents > 0 ? formatBRL(pipelineMetrics.activeVgvCents) : "R$ 0"}</strong>
+              <span>{statusCounts.negociacao + statusCounts.pasta} proposta(s)</span>
+            </div>
+            <div className="welcome-pipe-metric">
+              <small>PROPOSTAS ENVIADAS</small>
+              <strong>{pipelineMetrics.sentVgvCents > 0 ? formatBRL(pipelineMetrics.sentVgvCents) : "R$ 0"}</strong>
+              <span>{statusCounts.enviada} aguardando retorno</span>
+            </div>
+            <div className="welcome-pipe-metric">
+              <small>VGV FECHADO</small>
+              <strong>{pipelineMetrics.closedVgvCents > 0 ? formatBRL(pipelineMetrics.closedVgvCents) : "R$ 0"}</strong>
+              <span>{statusCounts.fechada} fechada(s)</span>
+            </div>
+            <div className="welcome-pipe-metric">
+              <small>TICKET MÉDIO</small>
+              <strong>{pipelineMetrics.avgTicketCents > 0 ? formatBRL(pipelineMetrics.avgTicketCents) : "—"}</strong>
+              <span>base simulada</span>
+            </div>
+          </div>
+          <div className="welcome-pipeline-foot">
+            <span>CONTAS CLARAS · DECISÕES SEGURAS</span>
           </div>
         </div>
       </section>
@@ -163,7 +254,10 @@ export default function Dashboard({
           <span className="metric-label">CLIENTES</span>
           <strong>{workspace.clients.length.toString().padStart(2, "0")}</strong>
           <small>
-            perfis cadastrados <ArrowUpRight size={13} />
+            {clientsWithoutSimulation.length > 0
+              ? `${clientsWithoutSimulation.length} sem simulação`
+              : "perfis cadastrados"}{" "}
+            <ArrowUpRight size={13} />
           </small>
         </button>
         <button className="metric-card accent-teal" onClick={() => onNavigate("simulador")}>
@@ -173,8 +267,8 @@ export default function Dashboard({
           <span className="metric-label">SIMULAÇÕES</span>
           <strong>{manualSimulations.length.toString().padStart(2, "0")}</strong>
           <small>
-            {statusCounts.negociacao + statusCounts.pasta > 0
-              ? `${statusCounts.negociacao + statusCounts.pasta} em andamento`
+            {pipelineMetrics.inProgressCount > 0
+              ? `${pipelineMetrics.inProgressCount} ativas no funil`
               : recommendedDrafts > 0
                 ? `+ ${recommendedDrafts} rascunhos de lead`
                 : "fluxos salvos"}{" "}
@@ -195,10 +289,11 @@ export default function Dashboard({
           <span className="metric-icon amber">
             <FileImage size={17} />
           </span>
-          <span className="metric-label">ARQUIVOS</span>
-          <strong>{workspace.documents.length.toString().padStart(2, "0")}</strong>
+          <span className="metric-label">TABELAS & MATERIAIS</span>
+          <strong>{(workspace.documents.length + (workspace.materials?.length ?? 0)).toString().padStart(2, "0")}</strong>
           <small>
-            tabelas no navegador <ArrowUpRight size={13} />
+            {workspace.materials?.length ? `${workspace.materials.length} na Biblioteca` : "arquivos no navegador"}{" "}
+            <ArrowUpRight size={13} />
           </small>
         </button>
       </section>
@@ -217,6 +312,28 @@ export default function Dashboard({
 
           {workspace.simulations.length > 0 && (
             <>
+              <div className="funnel-visual-bar" role="group" aria-label="Distribuição visual do funil">
+                {SIMULATION_STATUS_ORDER.map((status) => {
+                  const qty = statusCounts[status];
+                  if (qty === 0) return null;
+                  const meta = SIMULATION_STATUS_META[status];
+                  const pct = Math.max(8, (qty / funnelTotal) * 100);
+                  return (
+                    <button
+                      key={status}
+                      type="button"
+                      style={{ flexGrow: pct }}
+                      className={`funnel-segment tone-${meta.tone} ${statusFilter === status ? "active" : ""}`}
+                      title={`${meta.label}: ${qty} simulação(ões) — clique para filtrar`}
+                      onClick={() => setStatusFilter(statusFilter === status ? "all" : status)}
+                    >
+                      <span>{meta.shortLabel}</span>
+                      <strong>{qty}</strong>
+                    </button>
+                  );
+                })}
+              </div>
+
               <div className="status-filter-pills" role="group" aria-label="Filtrar por status comercial">
                 <button
                   type="button"
@@ -382,6 +499,78 @@ export default function Dashboard({
         </section>
 
         <aside className="dashboard-side">
+          {followUps.length > 0 && (
+            <section className="panel side-followup-panel">
+              <div className="side-panel-head">
+                <span className="side-note-icon accent-warm">
+                  <BellRing size={16} />
+                </span>
+                <div>
+                  <div className="eyebrow">RADAR DE RETORNO</div>
+                  <h3>Próximos follow-ups</h3>
+                </div>
+              </div>
+              <div className="followup-list">
+                {followUps.map((sim) => {
+                  const client = clientById.get(sim.clientId);
+                  const age = daysSince(sim.updatedAt);
+                  const unit = unitById.get(sim.propertyId);
+                  const waText = `Olá${client?.name ? `, ${client.name.split(" ")[0]}` : ""}! Passando para saber se conseguiu analisar a simulação do ${unit?.project ?? "empreendimento"}. Posso ajustar ato ou prazo se precisar!`;
+                  return (
+                    <div key={sim.id} className="followup-row">
+                      <button type="button" className="followup-main" onClick={() => onLoadSimulation(sim)}>
+                        <strong>{clientName(sim.clientId)}</strong>
+                        <span>{propertyLabel(sim.propertyId)}</span>
+                        <small>
+                          {sim.nextStep?.trim() ? sim.nextStep : `Sem atualização há ${age} dia(s)`}
+                        </small>
+                      </button>
+                      {client?.phone && (
+                        <a
+                          href={whatsappLink(client.phone, waText)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="icon-button"
+                          title={`Enviar follow-up no WhatsApp para ${client.name}`}
+                          aria-label={`WhatsApp de ${client.name}`}
+                        >
+                          <MessageSquare size={14} />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {clientsWithoutSimulation.length > 0 && (
+            <section className="panel side-followup-panel">
+              <div className="side-panel-head">
+                <span className="side-note-icon">
+                  <UserPlus size={16} />
+                </span>
+                <div>
+                  <div className="eyebrow">OPORTUNIDADE NA CARTEIRA</div>
+                  <h3>Clientes sem simulação ({clientsWithoutSimulation.length})</h3>
+                </div>
+              </div>
+              <div className="followup-list">
+                {clientsWithoutSimulation.map((c) => (
+                  <button key={c.id} type="button" className="followup-row-btn" onClick={() => onNavigate("clientes")}>
+                    <span>
+                      <strong>{c.name}</strong>
+                      <small>
+                        {c.incomeFamilyCents ? `Renda ${formatBRL(c.incomeFamilyCents)}` : c.phone || "Completar triagem"}
+                      </small>
+                    </span>
+                    <ArrowRight size={14} />
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
           <section className="side-note-panel">
             <span className="side-note-icon">
               <Landmark size={17} />
@@ -411,21 +600,22 @@ export default function Dashboard({
               Revisar catálogo <ArrowRight size={15} />
             </button>
           </section>
+
           <section className="quick-card">
             <div className="quick-card-top">
               <span className="quick-icon">
-                <MessageIcon />
+                <FileSpreadsheet size={18} />
               </span>
-              <span className="eyebrow">PRÓXIMO PASSO</span>
+              <span className="eyebrow">ATUALIZAÇÃO DE BASE</span>
             </div>
             <h3>
               Já tem a tabela?
               <br />
               <em>Importe e revise.</em>
             </h3>
-            <p>Envie PDF ou imagem. O texto detectado fica como rascunho até sua conferência.</p>
+            <p>Envie PDF, imagem ou cole um print. Os valores detectados ficam em rascunho até sua conferência.</p>
             <button className="button button-quiet" onClick={() => onNavigate("importar")}>
-              Importar arquivo <ArrowRight size={15} />
+              Importar tabela <ArrowRight size={15} />
             </button>
           </section>
         </aside>
@@ -439,8 +629,4 @@ export default function Dashboard({
       </div>
     </div>
   );
-}
-
-function MessageIcon() {
-  return <span className="message-glyph">WA</span>;
 }

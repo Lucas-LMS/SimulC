@@ -2,15 +2,17 @@ const DB_NAME = "cury-fluxo-files";
 const STORE_NAME = "originals";
 const BACKUP_STORE = "automatic-backups";
 const MATERIAL_STORE = "material-handles";
+const COVER_STORE = "book-covers";
 const MAX_BACKUPS = 10;
 
 const openDB = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 3);
+    const request = indexedDB.open(DB_NAME, 4);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME);
       if (!request.result.objectStoreNames.contains(BACKUP_STORE)) request.result.createObjectStore(BACKUP_STORE);
       if (!request.result.objectStoreNames.contains(MATERIAL_STORE)) request.result.createObjectStore(MATERIAL_STORE);
+      if (!request.result.objectStoreNames.contains(COVER_STORE)) request.result.createObjectStore(COVER_STORE);
     };
     request.onblocked = () => reject(new Error("Armazenamento local bloqueado por outra aba aberta."));
     request.onsuccess = () => resolve(request.result);
@@ -204,6 +206,45 @@ export const deleteLocalMaterialEntry = async (id: string): Promise<void> => {
       tx.objectStore(MATERIAL_STORE).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("Não foi possível remover o vínculo local."));
+    });
+  } finally {
+    db.close();
+  }
+};
+
+export const saveProjectCover = async (projectKey: string, dataUrl: string): Promise<void> => {
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(COVER_STORE, "readwrite");
+      tx.objectStore(COVER_STORE).put(dataUrl, projectKey);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Não foi possível salvar a capa local."));
+    });
+  } finally {
+    db.close();
+  }
+};
+
+export const listProjectCovers = async (): Promise<Record<string, string>> => {
+  if (typeof indexedDB === "undefined") return {};
+  const db = await openDB();
+  try {
+    return await new Promise<Record<string, string>>((resolve, reject) => {
+      const result: Record<string, string> = {};
+      const request = db.transaction(COVER_STORE, "readonly").objectStore(COVER_STORE).openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (cursor) {
+          if (typeof cursor.key === "string" && typeof cursor.value === "string") {
+            result[cursor.key] = cursor.value;
+          }
+          cursor.continue();
+        } else {
+          resolve(result);
+        }
+      };
+      request.onerror = () => reject(request.error ?? new Error("Não foi possível carregar capas locais."));
     });
   } finally {
     db.close();

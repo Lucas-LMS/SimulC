@@ -4,8 +4,10 @@ import {
   FileText,
   FolderLock,
   FolderOpen,
+  Image as ImageIcon,
   LoaderCircle,
   Lock,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
@@ -18,8 +20,10 @@ import {
   detectMaterialCategory,
   matchMaterialToProject,
   MATERIAL_CATEGORY_META,
+  reclassifyMaterials,
   sanitizeExternalDriveUrl,
 } from "../lib/materials";
+import { extractCoversFromLocalMaterials } from "../lib/bookCovers";
 import {
   deleteLocalMaterialEntry,
   getLocalMaterialBlob,
@@ -34,6 +38,8 @@ interface Props {
   setWorkspace: Dispatch<SetStateAction<WorkspaceData>>;
   cloudUser: User | null;
   onLogin: () => void;
+  projectCovers?: Record<string, string>;
+  onCoversUpdated?: () => void;
   onNotify: (toast: AppToast) => void;
 }
 
@@ -73,7 +79,14 @@ async function walkDirectoryHandles(
   return results;
 }
 
-export default function MaterialsPage({ workspace, setWorkspace, cloudUser, onNotify }: Props) {
+export default function MaterialsPage({
+  workspace,
+  setWorkspace,
+  cloudUser,
+  projectCovers = {},
+  onCoversUpdated,
+  onNotify,
+}: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [categoryFilter, setCategoryFilter] = useState<MaterialCategory | "all">("all");
   const [projectFilter, setProjectFilter] = useState("");
@@ -174,16 +187,19 @@ export default function MaterialsPage({ workspace, setWorkspace, cloudUser, onNo
 
       if (handleEntries.length) {
         await saveLocalMaterialBatch(handleEntries);
+        const merged = [...newItems, ...(workspace.materials ?? [])];
         setWorkspace((current) => ({
           ...current,
           materials: [...newItems, ...(current.materials ?? [])],
         }));
+        const createdCovers = await extractCoversFromLocalMaterials(merged, projectCovers, setStatusText);
+        if (Object.keys(createdCovers).length) onCoversUpdated?.();
       }
 
       onNotify({
         kind: "success",
         text: newItems.length
-          ? `${newItems.length} material(is) vinculado(s) direto do seu disco (100% gratuito, sem upload).`
+          ? `${newItems.length} material(is) vinculado(s) direto do disco com capas de Books extraídas localmente.`
           : "Todos os arquivos dessa pasta já estavam vinculados na biblioteca.",
       });
     } catch (error) {
@@ -226,10 +242,13 @@ export default function MaterialsPage({ workspace, setWorkspace, cloudUser, onNo
         });
       }
       await saveLocalMaterialBatch(entries);
+      const merged = [...newItems, ...(workspace.materials ?? [])];
       setWorkspace((current) => ({
         ...current,
         materials: [...newItems, ...(current.materials ?? [])],
       }));
+      const createdCovers = await extractCoversFromLocalMaterials(merged, projectCovers, setStatusText);
+      if (Object.keys(createdCovers).length) onCoversUpdated?.();
       onNotify({ kind: "success", text: `${newItems.length} arquivo(s) adicionado(s) à biblioteca local.` });
     } catch (error) {
       onNotify({
@@ -321,6 +340,38 @@ export default function MaterialsPage({ workspace, setWorkspace, cloudUser, onNo
     }));
   };
 
+  const handleReclassify = () => {
+    if (!materials.length) return;
+    const next = reclassifyMaterials(materials, workspace.portfolio);
+    setWorkspace((current) => ({ ...current, materials: next }));
+    onNotify({ kind: "success", text: "Vínculos de empreendimentos e categorias recalculados sem falsos positivos." });
+  };
+
+  const handleGenerateCovers = async () => {
+    if (!materials.length) return;
+    setBusy(true);
+    setStatusText("Extraindo capas (página 1) dos Books locais…");
+    try {
+      const created = await extractCoversFromLocalMaterials(materials, projectCovers, setStatusText);
+      const count = Object.keys(created).length;
+      if (count > 0) {
+        onCoversUpdated?.();
+        onNotify({
+          kind: "success",
+          text: `${count} capa(s) de empreendimento extraída(s) dos Books locais para a vitrine.`,
+        });
+      } else {
+        onNotify({
+          kind: "info",
+          text: "Todas as capas disponíveis nos Books vinculados já estão salvas localmente.",
+        });
+      }
+    } finally {
+      setBusy(false);
+      setStatusText("");
+    }
+  };
+
   const saveDriveLinks = () => {
     const next = {
       ...(sanitizeExternalDriveUrl(booksUrl) ? { booksUrl: sanitizeExternalDriveUrl(booksUrl) } : {}),
@@ -405,6 +456,28 @@ export default function MaterialsPage({ workspace, setWorkspace, cloudUser, onNo
               >
                 <Upload size={15} /> Selecionar arquivos
               </button>
+              {materials.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    disabled={busy}
+                    onClick={handleReclassify}
+                    title="Corrige vínculos antigos de empreendimento com o algoritmo mais preciso"
+                  >
+                    <RefreshCw size={14} /> Reclassificar vínculos
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    disabled={busy}
+                    onClick={() => void handleGenerateCovers()}
+                    title="Renderiza localmente a página 1 dos Books para ilustrar os cards de Empreendimentos"
+                  >
+                    <ImageIcon size={14} /> Capas dos Books ({Object.keys(projectCovers).length})
+                  </button>
+                </>
+              )}
             </div>
             <small>
               Aponte para a pasta <code>Cury Construtora</code> (ou <code>Books</code>, <code>Masterplans</code>,{" "}

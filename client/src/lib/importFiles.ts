@@ -67,6 +67,50 @@ const parsePriceToken = (value: string): number | null => {
   return Number.isFinite(number) ? Math.round(number * 100) : null;
 };
 
+const inferLineAttributes = (line: string) => {
+  const lower = line.toLocaleLowerCase("pt-BR");
+  let bedrooms: number | undefined;
+  const bedMatch = lower.match(/\b([1-4])\s*(?:q\b|qts?\b|quartos?|dorm)/i);
+  if (bedMatch) bedrooms = Number(bedMatch[1]);
+
+  let parking: boolean | "unknown" = "unknown";
+  if (/\b(?:c\/|com)\s*vaga|\b[1-3]\s*vagas?\b/i.test(lower)) parking = true;
+  else if (/\b(?:s\/|sem)\s*vaga/i.test(lower)) parking = false;
+
+  let areaM2: number | undefined;
+  const areaMatch = line.match(/\b(\d{2,3}(?:[.,]\d{1,2})?)\s*m(?:²|2)(?=$|[\s.,;/)·-])/i);
+  if (areaMatch) {
+    const num = Number(areaMatch[1].replace(",", "."));
+    if (Number.isFinite(num) && num >= 14 && num <= 400) areaM2 = num;
+  }
+
+  let typology: string | undefined;
+  const typoParts: string[] = [];
+  if (/\bcobertura\b/i.test(lower)) typoParts.push("Cobertura");
+  if (/\bgarden\b/i.test(lower)) typoParts.push("Garden");
+  if (/\bdouble\s*studio\b/i.test(lower)) typoParts.push("Double Studio");
+  else if (/\bstudio\b/i.test(lower)) typoParts.push("Studio");
+  else if (/\bloft\b/i.test(lower)) typoParts.push("Loft");
+  else if (bedrooms) typoParts.push(`${bedrooms}Q`);
+  if (/\bsu[ií]te\b/i.test(lower)) typoParts.push("Suíte");
+  if (parking === true) typoParts.push("c/ vaga");
+  else if (parking === false) typoParts.push("s/ vaga");
+  if (typoParts.length) typology = typoParts.join(" ");
+
+  let deliveryYear: number | undefined;
+  let deliveryMonth: number | undefined;
+  const mmyyyy = line.match(/\b(0?[1-9]|1[0-2])\/(202[6-9]|203[0-5])\b/);
+  if (mmyyyy) {
+    deliveryMonth = Number(mmyyyy[1]);
+    deliveryYear = Number(mmyyyy[2]);
+  } else {
+    const yearMatch = line.match(/\b(202[6-9]|203[0-5])\b/);
+    if (yearMatch) deliveryYear = Number(yearMatch[1]);
+  }
+
+  return { bedrooms, parking, areaM2, typology, deliveryMonth, deliveryYear };
+};
+
 export const extractCandidates = (text: string): ImportedDocument["candidatePrices"] => {
   const results: ImportedDocument["candidatePrices"] = [];
   const seen = new Set<string>();
@@ -76,14 +120,43 @@ export const extractCandidates = (text: string): ImportedDocument["candidatePric
     .filter(Boolean);
   for (const line of lines) {
     const matches = [...line.matchAll(/(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{2}|,\d{1})|\d{4,}(?:,\d{2})?)/g)];
-    for (const match of matches) {
-      const token = match[1];
-      const cents = parsePriceToken(token);
-      if (cents === null || cents < MIN_CANDIDATE_PRICE_CENTS || cents > MAX_CANDIDATE_PRICE_CENTS) continue;
+    if (!matches.length) continue;
+    const attrs = inferLineAttributes(line);
+    const parsedValues = matches
+      .map((m) => parsePriceToken(m[1]))
+      .filter((c): c is number => c !== null && c >= MIN_CANDIDATE_PRICE_CENTS && c <= MAX_CANDIDATE_PRICE_CENTS);
+    if (!parsedValues.length) continue;
+
+    // Se a linha menciona explicitamente "avaliação" junto com outro preço, preserva a avaliação como sugestão
+    const hasAppraisalCue = /\baval(?:ia[cç][aã]o|\.?)\b/i.test(line);
+    const appraisalCents =
+      hasAppraisalCue && parsedValues.length >= 2
+        ? /\bsbpe\b/i.test(line)
+          ? { sbpe: parsedValues[1] }
+          : { mcmv: parsedValues[1] }
+        : undefined;
+
+    for (const cents of hasAppraisalCue && parsedValues.length >= 2 ? [parsedValues[0]] : parsedValues) {
       const key = `${line}|${cents}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      results.push({ label: line.slice(0, 180), priceCents: cents, deliveryText: "", confirmed: false });
+      results.push({
+        label: line.slice(0, 180),
+        priceCents: cents,
+        deliveryText: attrs.deliveryYear
+          ? attrs.deliveryMonth
+            ? `${String(attrs.deliveryMonth).padStart(2, "0")}/${attrs.deliveryYear}`
+            : `Entrega ${attrs.deliveryYear}`
+          : "",
+        confirmed: false,
+        ...(attrs.typology ? { typology: attrs.typology } : {}),
+        ...(attrs.bedrooms !== undefined ? { bedrooms: attrs.bedrooms } : {}),
+        ...(attrs.parking !== "unknown" ? { parking: attrs.parking } : {}),
+        ...(attrs.areaM2 !== undefined ? { areaM2: attrs.areaM2 } : {}),
+        ...(attrs.deliveryMonth !== undefined ? { deliveryMonth: attrs.deliveryMonth } : {}),
+        ...(attrs.deliveryYear !== undefined ? { deliveryYear: attrs.deliveryYear } : {}),
+        ...(appraisalCents ? { appraisalCents } : {}),
+      });
     }
   }
   return results.slice(0, 100);

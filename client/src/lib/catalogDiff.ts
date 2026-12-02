@@ -330,6 +330,7 @@ export const applyBatchCandidates = (
       sourceDate: doc.tableDate,
       tableType: doc.tableType?.trim() || undefined,
       validUntil: doc.validUntil?.trim() || undefined,
+      appraisalCents: candidate.appraisalCents ?? previous?.appraisalCents,
       internalNote: `Valor extraído e revisado em lote no Cury Fluxo. Confirme unidade, tabela e disponibilidade no espelho oficial. Trecho de origem: ${candidate.label}`,
       active: true,
       versionGroupId,
