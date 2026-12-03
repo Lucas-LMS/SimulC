@@ -12,6 +12,7 @@ import {
   ClipboardList,
   Cloud,
   FileSpreadsheet,
+  FileSearch,
   FolderLock,
   Home as HomeIcon,
   Info,
@@ -60,6 +61,7 @@ const RecommendationsPage = lazy(() => import("../components/RecommendationsPage
 const MaterialsPage = lazy(() => import("../components/MaterialsPage"));
 const SupportHubPage = lazy(() => import("../components/SupportHubPage"));
 const TriagePage = lazy(() => import("../components/TriagePage"));
+const DossiePage = lazy(() => import("../components/DossiePage"));
 
 export type PageKey =
   | "inicio"
@@ -67,6 +69,7 @@ export type PageKey =
   | "simulador"
   | "clientes"
   | "catalogo"
+  | "dossie"
   | "importar"
   | "biblioteca"
   | "apoio"
@@ -85,6 +88,7 @@ const VALID_PAGES = new Set<PageKey>([
   "simulador",
   "clientes",
   "catalogo",
+  "dossie",
   "importar",
   "biblioteca",
   "apoio",
@@ -103,6 +107,7 @@ const NAVIGATION = [
   { id: "simulador" as const, title: "Simular fluxo", icon: Calculator, group: "ATENDIMENTO" },
   { id: "clientes" as const, title: "Clientes", icon: Users, group: "ATENDIMENTO" },
   { id: "catalogo" as const, title: "Empreendimentos", icon: Building2, group: "PORTFÓLIO & BASE" },
+  { id: "dossie" as const, title: "Dossiê inteligente", icon: FileSearch, group: "PORTFÓLIO & BASE" },
   { id: "importar" as const, title: "Importar tabela", icon: FileSpreadsheet, group: "PORTFÓLIO & BASE" },
   { id: "biblioteca" as const, title: "Biblioteca privada", icon: FolderLock, group: "PORTFÓLIO & BASE" },
   { id: "apoio" as const, title: "Apoio & Playbook", icon: BookOpenCheck, group: "PORTFÓLIO & BASE" },
@@ -520,6 +525,7 @@ export default function Home() {
   const [page, setPageState] = useState<PageKey>(() => readPageFromHash());
   const [activeClientId, setActiveClientId] = useState("");
   const [activeSimulation, setActiveSimulation] = useState<SimulationRecord | null>(null);
+  const [dossierProjectName, setDossierProjectName] = useState<string>("");
   const [mobileNav, setMobileNav] = useState(false);
   const [saveState, setSaveState] = useState<"saved" | "saving" | "error">("saved");
   const [dark, setDark] = useState(() => window.localStorage.getItem("cury-fluxo-theme") === "dark");
@@ -1263,7 +1269,21 @@ export default function Home() {
                 setWorkspace={setWorkspace}
                 onSimulate={(propertyId) => startSimulation(activeClientId, propertyId)}
                 onOpenMaterial={openPrivateMaterial}
+                onOpenDossier={(projectName) => {
+                  setDossierProjectName(projectName);
+                  setPage("dossie");
+                }}
                 projectCovers={projectCovers}
+                onNavigate={setPage}
+                onNotify={notify}
+              />
+            )}
+            {page === "dossie" && (
+              <DossiePage
+                workspace={workspace}
+                setWorkspace={setWorkspace}
+                initialProjectName={dossierProjectName}
+                onSimulateUnit={(propertyId) => startSimulation(activeClientId, propertyId)}
                 onNavigate={setPage}
                 onNotify={notify}
               />

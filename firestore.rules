@@ -19,6 +19,7 @@ rules_version = '2';
 //       * driveLinks: map (optional, <= 10 keys) - PrivateDriveLinks
 //       * stands: list (optional, <= 1000 items) - BrokerStandItem[]
 //       * faq: list (optional, <= 1000 items) - BrokerFaqItem[]
+//       * dossiers: map (optional, <= 500 keys) - ClientDossier map
 //   - updatedAt: string (required, 1..64 chars) - ISO 8601 timestamp string from new Date().toISOString()
 //
 // Notes:
@@ -95,7 +96,8 @@ service cloud.firestore {
           "materials",
           "driveLinks",
           "stands",
-          "faq"
+          "faq",
+          "dossiers"
         ])
         && isValidList(ws.clients, 5000)
         && isValidList(ws.portfolio, 5000)
@@ -105,7 +107,8 @@ service cloud.firestore {
         && (!("materials" in ws) || isValidList(ws.materials, 2000))
         && (!("driveLinks" in ws) || isValidBoundedMap(ws.driveLinks, 10))
         && (!("stands" in ws) || isValidList(ws.stands, 1000))
-        && (!("faq" in ws) || isValidList(ws.faq, 1000));
+        && (!("faq" in ws) || isValidList(ws.faq, 1000))
+        && (!("dossiers" in ws) || isValidBoundedMap(ws.dossiers, 500));
     }
 
     // Validate top-level /users/{userId}/workspaces/main document schema

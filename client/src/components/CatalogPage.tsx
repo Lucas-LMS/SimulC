@@ -164,6 +164,7 @@ interface Props {
   projectCovers?: Record<string, string>;
   onSimulate: (propertyId: string) => void;
   onOpenMaterial?: (item: PrivateMaterialItem) => void;
+  onOpenDossier?: (projectName: string) => void;
   onNavigate?: (page: PageKey) => void;
   onNotify?: (toast: AppToast) => void;
 }
@@ -174,6 +175,7 @@ export default function CatalogPage({
   projectCovers,
   onSimulate,
   onOpenMaterial,
+  onOpenDossier,
   onNavigate,
   onNotify,
 }: Props) {
@@ -1078,6 +1080,15 @@ export default function CatalogPage({
                         >
                           Ver ficha ({group.units.length})
                         </button>
+                        {onOpenDossier && (
+                          <button
+                            type="button"
+                            className="button button-quiet button-small"
+                            onClick={() => onOpenDossier(group.project)}
+                          >
+                            Dossiê
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="button button-primary button-small"

@@ -12,6 +12,7 @@ import type {
   PaymentDate,
   PrivateDriveLinks,
   PrivateMaterialItem,
+  ProjectDossier,
   SimulationRecord,
   SimulationStatus,
   WorkspaceData,
@@ -664,6 +665,23 @@ export const sanitizeWorkspaceDetailed = (value: unknown): SanitizeWorkspaceRepo
     ? sanitizeArray(value.faq, (item) => (isValidFaq(item) ? item : null), "FAQ")
     : undefined;
 
+  const dossiers: Record<string, ProjectDossier> | undefined = (() => {
+    if (!isRecord(value.dossiers)) return undefined;
+    const out: Record<string, ProjectDossier> = {};
+    for (const [key, entry] of Object.entries(value.dossiers)) {
+      if (
+        isRecord(entry) &&
+        typeof entry.projectKey === "string" &&
+        entry.projectKey.trim().length > 0 &&
+        typeof entry.projectName === "string" &&
+        entry.projectName.trim().length > 0
+      ) {
+        out[key] = entry as unknown as ProjectDossier;
+      }
+    }
+    return Object.keys(out).length ? out : undefined;
+  })();
+
   return {
     workspace: {
       clients,
@@ -675,6 +693,7 @@ export const sanitizeWorkspaceDetailed = (value: unknown): SanitizeWorkspaceRepo
       ...(driveLinks ? { driveLinks } : {}),
       ...(stands.length ? { stands } : {}),
       ...(faq !== undefined ? { faq } : {}),
+      ...(dossiers ? { dossiers } : {}),
     },
     discardedCount,
     warnings,

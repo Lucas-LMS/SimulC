@@ -207,6 +207,95 @@ export interface BrokerProfile {
   creci?: string;
 }
 
+export type DossierSourceKind =
+  | "book_pdf"
+  | "commercial_table"
+  | "catalog"
+  | "web_reference"
+  | "manual_estimate"
+  | "pending";
+
+export type DossierValidationStatus = "confirmed" | "extracted" | "divergent" | "pending";
+
+export interface DossierFieldAlternative<T = string> {
+  value: T;
+  sourceKind: DossierSourceKind;
+  sourceName: string;
+  sourceUrl?: string;
+  page?: number;
+  referenceDate?: string;
+}
+
+export interface DossierFieldTrace<T = string> {
+  value: T | null;
+  sourceKind: DossierSourceKind;
+  sourceName: string;
+  sourceUrl?: string;
+  page?: number;
+  referenceDate?: string;
+  confidence: "alta" | "media" | "baixa";
+  status: DossierValidationStatus;
+  alternatives?: Array<DossierFieldAlternative<T>>;
+}
+
+export interface DossierTypologyItem {
+  label: string;
+  areaM2?: string;
+  bedrooms?: string;
+  parking?: string;
+  priceFromCents?: number | null;
+  sourceName: string;
+  sourceKind: DossierSourceKind;
+  page?: number;
+}
+
+export interface DossierFeatureItem {
+  label: string;
+  sourceName: string;
+  sourceKind: DossierSourceKind;
+  page?: number;
+}
+
+export interface DossierPoiItem {
+  name: string;
+  category: "transporte" | "acesso" | "cultura" | "servico" | "outro";
+  sourceName: string;
+  sourceUrl?: string;
+  consultedAt: string;
+}
+
+export interface DossierExternalRef {
+  title: string;
+  url: string;
+  sourceType: "cury_oficial" | "fonte_publica" | "outra_comercial";
+  consultedAt: string;
+  summary: string;
+}
+
+export interface ProjectDossier {
+  projectKey: string;
+  projectName: string;
+  updatedAt: string;
+  processedMaterialIds: string[];
+  processedDocumentIds: string[];
+  address: DossierFieldTrace<string>;
+  neighborhood: DossierFieldTrace<string>;
+  region: DossierFieldTrace<string>;
+  totalUnits: DossierFieldTrace<string>;
+  blocksAndFloors: DossierFieldTrace<string>;
+  elevators: DossierFieldTrace<string>;
+  commercialStores: DossierFieldTrace<string>;
+  landArea: DossierFieldTrace<string>;
+  deliveryForecast: DossierFieldTrace<string>;
+  typologies: DossierTypologyItem[];
+  amenities: DossierFeatureItem[];
+  differentials: DossierFeatureItem[];
+  pointsOfInterest: DossierPoiItem[];
+  accessRoutes: DossierPoiItem[];
+  externalReferences: DossierExternalRef[];
+  notes: string;
+}
+
 export interface WorkspaceData {
   clients: ClientProfile[];
   portfolio: PortfolioUnit[];
@@ -217,4 +306,5 @@ export interface WorkspaceData {
   driveLinks?: PrivateDriveLinks;
   stands?: BrokerStandItem[];
   faq?: BrokerFaqItem[];
+  dossiers?: Record<string, ProjectDossier>;
 }
