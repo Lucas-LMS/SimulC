@@ -36,7 +36,7 @@ import {
   type LocalFileHandleLike,
   type StoredMaterialEntry,
 } from "../lib/fileStore";
-import { createId } from "../lib/storage";
+import { createId, isSafeMaterialMime } from "../lib/storage";
 import "../styles/modules.css";
 
 interface Props {
@@ -191,6 +191,7 @@ export default function MaterialsPage({
         } catch {
           // Mantém tamanho 0 se não puder ler metadados agora.
         }
+        if (!isSafeMaterialMime(mimeType, handle.name)) continue;
 
         const id = createId("mat");
         handleEntries.push({ id, entry: handle });
@@ -641,26 +642,33 @@ export default function MaterialsPage({
       </section>
 
       <div className="catalog-toolbar panel materials-toolbar">
-        <div className="materials-category-pills" role="tablist" aria-label="Filtrar por categoria">
-          <button
-            type="button"
-            className={`mode-pill ${categoryFilter === "all" ? "active" : ""}`}
-            onClick={() => setCategoryFilter("all")}
-          >
-            Todas ({materials.length})
-          </button>
-          {CATEGORY_OPTIONS.map((cat) => (
+        <div className="materials-category-pills">
+          <div className="materials-category-pills" role="tablist" aria-label="Filtrar por categoria">
             <button
-              key={cat}
               type="button"
-              className={`mode-pill ${categoryFilter === cat ? "active" : ""}`}
-              onClick={() => setCategoryFilter(cat)}
+              role="tab"
+              aria-selected={categoryFilter === "all"}
+              className={`mode-pill ${categoryFilter === "all" ? "active" : ""}`}
+              onClick={() => setCategoryFilter("all")}
             >
-              {MATERIAL_CATEGORY_META[cat].shortLabel} ({counts[cat]})
+              Todas ({materials.length})
             </button>
-          ))}
+            {CATEGORY_OPTIONS.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                role="tab"
+                aria-selected={categoryFilter === cat}
+                className={`mode-pill ${categoryFilter === cat ? "active" : ""}`}
+                onClick={() => setCategoryFilter(cat)}
+              >
+                {MATERIAL_CATEGORY_META[cat].shortLabel} ({counts[cat]})
+              </button>
+            ))}
+          </div>
           <button
             type="button"
+            aria-pressed={projectFilter === "Geral"}
             className={`mode-pill ${projectFilter === "Geral" ? "active" : ""}`}
             onClick={() => setProjectFilter((current) => (current === "Geral" ? "" : "Geral"))}
           >

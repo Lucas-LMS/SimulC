@@ -88,7 +88,15 @@ export default function ProposalPresentation({
   const formatMinimumNote = (scenario: FlowScenario): string => {
     const parts = [`Ato ${formatBRL(scenario.actCents)}`];
     if (scenario.monthlyCount && scenario.monthlyCount > 0) {
-      parts.push(`${scenario.monthlyCount}× ${formatBRL(effectiveMonthlyCents(scenario))}`);
+      const hasAdjustedFinal =
+        scenario.monthlyCount > 1 &&
+        scenario.finalMonthlyCents !== null &&
+        scenario.finalMonthlyCents !== scenario.regularMonthlyCents;
+      parts.push(
+        hasAdjustedFinal
+          ? `${scenario.monthlyCount}× ${formatBRL(effectiveMonthlyCents(scenario))} (última ${formatBRL(scenario.finalMonthlyCents)})`
+          : `${scenario.monthlyCount}× ${formatBRL(effectiveMonthlyCents(scenario))}`,
+      );
     }
     if (scenario.annualPayments.length) {
       const annualText = scenario.annualPayments
@@ -194,7 +202,7 @@ export default function ProposalPresentation({
             ) : (
               <span>Condição personalizada sujeita à análise</span>
             )}
-            {financingTermMonths ? (
+            {financingTermMonths && financingTermMonths > 0 ? (
               <span>
                 Prazo bancário informado: {financingTermMonths} meses
                 {financingLine ? ` · ${financingLine}` : ""}
@@ -212,6 +220,9 @@ export default function ProposalPresentation({
 
         {primaryScenario && (
           <section className="presentation-charts">
+            {mode === "ambas" && showCaixa && (
+              <span className="eyebrow">Gráficos referentes à Modalidade A (Caixa)</span>
+            )}
             <PriceCompositionBar
               priceCents={priceCents}
               actCents={primaryScenario.actCents}
@@ -265,6 +276,12 @@ export default function ProposalPresentation({
                     ) : (
                       <>
                         <strong>{formatBRL(effectiveMonthlyCents(calculation.robust))}</strong>
+                        {calculation.robust.monthlyCount &&
+                          calculation.robust.monthlyCount > 1 &&
+                          calculation.robust.finalMonthlyCents !== null &&
+                          calculation.robust.finalMonthlyCents !== calculation.robust.regularMonthlyCents && (
+                            <small>Última mensal ajustada: {formatBRL(calculation.robust.finalMonthlyCents)}</small>
+                          )}
                         {!hideIncome && calculation.robust.monthlyIncomePercent !== null && (
                           <small>{formatNumber(calculation.robust.monthlyIncomePercent, 1)}% da renda</small>
                         )}
@@ -338,6 +355,12 @@ export default function ProposalPresentation({
                     ) : (
                       <>
                         <strong>{formatBRL(effectiveMonthlyCents(calculation.directRobust))}</strong>
+                        {calculation.directRobust.monthlyCount &&
+                          calculation.directRobust.monthlyCount > 1 &&
+                          calculation.directRobust.finalMonthlyCents !== null &&
+                          calculation.directRobust.finalMonthlyCents !== calculation.directRobust.regularMonthlyCents && (
+                            <small>Última mensal ajustada: {formatBRL(calculation.directRobust.finalMonthlyCents)}</small>
+                          )}
                         {!hideIncome && calculation.directRobust.monthlyIncomePercent !== null && (
                           <small>{formatNumber(calculation.directRobust.monthlyIncomePercent, 1)}% da renda</small>
                         )}

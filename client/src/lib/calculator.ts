@@ -755,9 +755,9 @@ export const calculateAll = (input: CalculationInput): FullCalculation => {
         });
 
   const directPrePercent = Number.isFinite(input.directPrePercent) ? input.directPrePercent : 0;
-  const directPostPercent = Number.isFinite(input.directPrePercent) ? 100 - directPrePercent : 100;
   const directPercentValid =
     Number.isFinite(input.directPrePercent) && directPrePercent >= 0 && directPrePercent <= 100;
+  const directPostPercent = directPercentValid ? Math.max(0, Math.min(100, 100 - directPrePercent)) : 100;
   const directPreCents =
     safePriceCents > 0 && directPercentValid ? roundCents((safePriceCents * directPrePercent) / 100) : 0;
   const directPostCents = Math.max(0, safePriceCents - directPreCents);

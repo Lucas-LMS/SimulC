@@ -43,6 +43,7 @@ interface Props {
   workspace: WorkspaceData;
   setWorkspace: Dispatch<SetStateAction<WorkspaceData>>;
   onSimulate: (clientId: string) => void;
+  onSelectClient?: (clientId: string) => void;
   onLoadSimulation?: (simulation: SimulationRecord) => void;
   onNavigate?: (page: PageKey) => void;
   onNotify?: (toast: AppToast) => void;
@@ -130,6 +131,7 @@ export default function ClientsPage({
   workspace,
   setWorkspace,
   onSimulate,
+  onSelectClient,
   onLoadSimulation,
   onNavigate,
   onNotify,
@@ -316,6 +318,22 @@ export default function ClientsPage({
   };
   const save = () => {
     if (!form.name.trim()) return;
+    const normalizedPhone = normalizePhone(form.phone);
+    const normalizedName = form.name.trim().toLocaleLowerCase("pt-BR");
+    const duplicateClient = workspace.clients.find(
+      (client) =>
+        client.id !== form.id &&
+        ((normalizedPhone.length >= 8 && normalizePhone(client.phone) === normalizedPhone) ||
+          client.name.trim().toLocaleLowerCase("pt-BR") === normalizedName),
+    );
+    if (
+      duplicateClient &&
+      !window.confirm(
+        `Já existe um perfil para "${duplicateClient.name}"${duplicateClient.phone ? ` (${duplicateClient.phone})` : ""}. Deseja salvar mesmo assim?`,
+      )
+    ) {
+      return;
+    }
     const next = { ...form, name: form.name.trim(), updatedAt: new Date().toISOString() };
     setWorkspace((current) => ({
       ...current,
@@ -742,16 +760,29 @@ export default function ClientsPage({
                       </span>
                     </button>
                     {normalizePhone(client.phone).length >= 8 && (
-                      <a
-                        href={whatsappHref(client.phone, client.name)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="icon-button client-wa-btn"
-                        title={`Abrir WhatsApp com ${client.name}`}
-                        aria-label={`Abrir WhatsApp com ${client.name}`}
-                      >
-                        <MessageSquare size={14} />
-                      </a>
+                      client.whatsappOptOut ? (
+                        <button
+                          type="button"
+                          className="icon-button client-wa-btn"
+                          disabled
+                          style={{ opacity: 0.45, cursor: "not-allowed" }}
+                          title={`${client.name} pediu para não receber contato (opt-out)`}
+                          aria-label={`WhatsApp bloqueado para ${client.name} (opt-out)`}
+                        >
+                          <MessageSquare size={14} />
+                        </button>
+                      ) : (
+                        <a
+                          href={whatsappHref(client.phone, client.name)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="icon-button client-wa-btn"
+                          title={`Abrir WhatsApp com ${client.name}`}
+                          aria-label={`Abrir WhatsApp com ${client.name}`}
+                        >
+                          <MessageSquare size={14} />
+                        </a>
+                      )
                     )}
                   </div>
                 );
@@ -785,7 +816,7 @@ export default function ClientsPage({
               <h2>{selected ? selected.name : "Novo perfil"}</h2>
             </div>
             <div className="form-actions">
-              {selected && normalizePhone(selected.phone).length >= 8 && (
+              {selected && normalizePhone(selected.phone).length >= 8 && !selected.whatsappOptOut && (
                 <a
                   href={whatsappHref(selected.phone, selected.name)}
                   target="_blank"
@@ -823,7 +854,14 @@ export default function ClientsPage({
                 <small>COMPATÍVEIS NO CATÁLOGO</small>
                 <strong>{profileMatches.length} opção(ões)</strong>
                 {onNavigate && profileMatches.length > 0 ? (
-                  <button type="button" className="text-button" onClick={() => onNavigate("recomendacoes")}>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      if (selected) onSelectClient?.(selected.id);
+                      onNavigate("recomendacoes");
+                    }}
+                  >
                     <Sparkles size={12} /> Ver recomendações
                   </button>
                 ) : (
@@ -883,6 +921,15 @@ export default function ClientsPage({
               <label className="form-field">
                 <span>WhatsApp / telefone</span>
                 <input type="tel" value={form.phone} onChange={(event) => update({ phone: event.target.value })} placeholder="(21) 99999-0000" />
+              </label>
+              <label className="form-field span-2" style={{ flexDirection: "row", alignItems: "center", gap: 10, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.whatsappOptOut)}
+                  onChange={(event) => update({ whatsappOptOut: event.target.checked })}
+                  style={{ width: "auto" }}
+                />
+                <span>Cliente pediu para não receber contato (opt-out)</span>
               </label>
               <label className="form-field">
                 <span>Idade do comprador mais velho</span>
@@ -966,7 +1013,12 @@ export default function ClientsPage({
                 />
               </label>
               <div className="form-field span-2">
-                <span>WhatsApp rápido por estágio (registra na linha do tempo)</span>
+                <span>WhatsApp rápido por estágio</span>
+                {form.whatsappOptOut && (
+                  <div className="inline-status warning-status" style={{ marginBottom: 6 }}>
+                    Cliente marcado com opt-out de WhatsApp — envio desabilitado até nova autorização.
+                  </div>
+                )}
                 <div className="select-with-action" style={{ flexWrap: "wrap", gap: 8 }}>
                   <select
                     aria-label="Modelo de mensagem por estágio"
@@ -983,6 +1035,12 @@ export default function ClientsPage({
                   <button
                     type="button"
                     className="button button-quiet button-small"
+                    disabled={Boolean(form.whatsappOptOut)}
+                    title={
+                      form.whatsappOptOut
+                        ? "Cliente pediu para não receber contato (opt-out)"
+                        : "Abrir WhatsApp com rascunho da mensagem"
+                    }
                     onClick={() => {
                       const latestSim = clientSims[0];
                       const unit = latestSim ? workspace.portfolio.find((u) => u.id === latestSim.propertyId) : undefined;
@@ -990,24 +1048,10 @@ export default function ClientsPage({
                       const text = buildStageWhatsappMessage(waStage, form, workspace.brokerProfile, unitLabel);
                       const href = formatWhatsappHref(form.phone, text);
                       window.open(href, "_blank", "noopener,noreferrer");
-                      const tplLabel = STAGE_WHATSAPP_TEMPLATES.find((t) => t.key === waStage)?.label ?? waStage;
-                      const now = new Date().toISOString();
-                      const entry = {
-                        id: createId("contact"),
-                        date: now,
-                        channel: "whatsapp" as const,
-                        summary: `WhatsApp (${tplLabel})${unitLabel ? ` · ${unitLabel}` : ""}`,
-                      };
-                      const nextHistory = [entry, ...(form.contactHistory ?? [])].slice(0, 50);
-                      update({ contactHistory: nextHistory });
-                      if (selected) {
-                        setWorkspace((current) => ({
-                          ...current,
-                          clients: current.clients.map((c) =>
-                            c.id === selected.id ? { ...c, contactHistory: nextHistory, updatedAt: now } : c,
-                          ),
-                        }));
-                      }
+                      onNotify?.({
+                        kind: "info",
+                        text: "WhatsApp aberto com rascunho — registre o contato se o envio foi concluído",
+                      });
                     }}
                   >
                     <MessageSquare size={14} /> Abrir WhatsApp

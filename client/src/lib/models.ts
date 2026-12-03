@@ -33,6 +33,7 @@ export interface ClientProfile {
   updatedAt: string;
   followUpDate?: string;
   leadSource?: string;
+  whatsappOptOut?: boolean;
   contactHistory?: ClientContactEntry[];
   priceProfile?: ClientPriceProfile;
 }

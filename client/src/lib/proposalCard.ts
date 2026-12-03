@@ -165,7 +165,7 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
     ctx.font = "800 22px Manrope, system-ui, sans-serif";
     ctx.fillText(title, 98, y + 44);
 
-    let rowY = y + 86;
+    let rowY = y + 80;
     rows.forEach((row) => {
       ctx.fillStyle = "#30423d";
       ctx.font = "600 23px 'DM Sans', system-ui, sans-serif";
@@ -179,14 +179,14 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
       if (row.sub) {
         ctx.fillStyle = "#55625c";
         ctx.font = "500 18px 'DM Sans', system-ui, sans-serif";
-        ctx.fillText(truncateText(ctx, row.sub, width - 220), 98, rowY + 26);
-        rowY += 66;
+        ctx.fillText(truncateText(ctx, row.sub, width - 220), 98, rowY + 25);
+        rowY += 62;
       } else {
-        rowY += 46;
+        rowY += 44;
       }
     });
 
-    y += boxHeight + 24;
+    y += boxHeight + 18;
   };
 
   const effectiveMonthly = (scenario: FlowScenario): number | null =>
@@ -210,6 +210,13 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
   // Opção A — Financiamento Caixa
   if (data.mode !== "direta" && data.calculation.robust?.canCalculate) {
     const r = data.calculation.robust;
+    const finalNoteA =
+      r.monthlyCount &&
+      r.monthlyCount > 1 &&
+      r.finalMonthlyCents !== null &&
+      r.finalMonthlyCents !== r.regularMonthlyCents
+        ? `última ${formatBRL(r.finalMonthlyCents)}`
+        : null;
     const rows: Array<{ label: string; value: string; sub?: string }> = [
       {
         label: "Ato (sinal)",
@@ -225,15 +232,19 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
         : {
             label: r.monthlyCount === 1 ? "1 mensal até as chaves" : `${r.monthlyCount ?? 0} mensais até as chaves`,
             value: formatBRL(effectiveMonthly(r)),
-            sub:
+            sub: [
+              finalNoteA,
               r.monthlyIncomePercent !== null
                 ? `${formatNumber(r.monthlyIncomePercent, 1)}% da renda familiar`
                 : "Fluxo direto com a Cury até as chaves",
+            ]
+              .filter(Boolean)
+              .join("  ·  "),
           },
     ];
     const annualRow = buildAnnualRow(r.annualPayments);
     if (annualRow) rows.push(annualRow);
-    const boxH = 74 + rows.length * 66;
+    const boxH = 68 + rows.length * 62;
     drawFlowBox("OPÇÃO A · FINANCIAMENTO CAIXA (ATO ROBUSTO)", "#286966", rows, boxH);
   }
 
@@ -241,6 +252,13 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
   if (data.mode !== "caixa" && data.calculation.directVisible && data.calculation.directRobust) {
     const d = data.calculation.directRobust;
     const preSub = `Pré-chaves (${formatNumber(data.calculation.directPrePercent, 1)}%): ${formatBRL(data.calculation.directPreCents)}`;
+    const finalNoteB =
+      d.monthlyCount &&
+      d.monthlyCount > 1 &&
+      d.finalMonthlyCents !== null &&
+      d.finalMonthlyCents !== d.regularMonthlyCents
+        ? `última mensal ${formatBRL(d.finalMonthlyCents)}`
+        : null;
     const rows: Array<{ label: string; value: string; sub?: string }> = [
       d.monthlyCount === 0
         ? {
@@ -254,7 +272,7 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
               d.monthlyCount === 1
                 ? `${formatBRL(d.actCents)} + ${formatBRL(effectiveMonthly(d))}`
                 : `${formatBRL(d.actCents)} + ${formatBRL(effectiveMonthly(d))}/mês`,
-            sub: preSub,
+            sub: [finalNoteB, preSub].filter(Boolean).join("  ·  "),
           },
     ];
     const annualRow = buildAnnualRow(d.annualPayments);
@@ -264,12 +282,15 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
       value: formatBRL(data.calculation.directPostCents),
       sub: "Direto com a Cury · prazo/condição conforme tabela vigente",
     });
-    const boxH = 74 + rows.length * 66;
+    const boxH = 68 + rows.length * 62;
     drawFlowBox("OPÇÃO B · TABELA DIRETA CURY", "#b8783e", rows, boxH);
   }
 
+  // Rodapé com assinatura do corretor + compliance
+  const footerY = height - 168;
+
   // Nota opcional de documentação
-  if (data.documentationTotalCents && data.documentationTotalCents > 0 && y < 1090) {
+  if (data.documentationTotalCents && data.documentationTotalCents > 0 && y + 72 <= footerY - 12) {
     drawRoundedRect(ctx, 64, y, width - 128, 72, 14);
     ctx.fillStyle = "#f9f3e7";
     ctx.fill();
@@ -285,8 +306,6 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
     );
   }
 
-  // Rodapé com assinatura do corretor + compliance
-  const footerY = height - 168;
   ctx.fillStyle = "#173837";
   ctx.fillRect(0, footerY, width, 168);
 

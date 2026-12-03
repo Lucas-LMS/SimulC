@@ -29,6 +29,7 @@ import "../styles/modules.css";
 
 interface Props {
   workspace: WorkspaceData;
+  activeClientId?: string;
   onLoadSimulation: (simulation: SimulationRecord) => void;
   onNavigate?: (page: PageKey) => void;
 }
@@ -74,11 +75,17 @@ interface RecommendationAngleTag {
   Icon: typeof Sparkles;
 }
 
-export default function RecommendationsPage({ workspace, onLoadSimulation, onNavigate }: Props) {
+export default function RecommendationsPage({ workspace, activeClientId, onLoadSimulation, onNavigate }: Props) {
   const [expandedClients, setExpandedClients] = useState<Record<string, boolean>>({});
   const [collapsedClients, setCollapsedClients] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
-  const [clientFilter, setClientFilter] = useState("");
+  const [clientFilter, setClientFilter] = useState(activeClientId ?? "");
+
+  useEffect(() => {
+    if (activeClientId) {
+      setClientFilter(activeClientId);
+    }
+  }, [activeClientId]);
   const [regionFilter, setRegionFilter] = useState<CatalogRegion | "">("");
   const [priceBand, setPriceBand] = useState<PriceBand>("all");
   const [onlyCompatible, setOnlyCompatible] = useState(false);
@@ -119,11 +126,15 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
               client.preferences.deliveryYear !== null),
         );
         const hasFinance = Boolean(
-          client.priceProfile &&
-            (client.priceProfile.priceReferenceCents ||
-              client.priceProfile.financingAmountCents ||
-              client.priceProfile.gpmReportedFinancingAmountCents ||
-              client.priceProfile.firstPriceInstallmentCents),
+          (client.incomeFamilyCents ?? 0) > 0 ||
+            (client.incomeIndividualCents ?? 0) > 0 ||
+            (client.availableActCents ?? 0) > 0 ||
+            (client.fgtsBalanceCents ?? 0) > 0 ||
+            (client.priceProfile &&
+              (client.priceProfile.priceReferenceCents ||
+                client.priceProfile.financingAmountCents ||
+                client.priceProfile.gpmReportedFinancingAmountCents ||
+                client.priceProfile.firstPriceInstallmentCents)),
         );
         if (!hasPreferences && !hasFinance) return null;
         const options = activeResidentialUnits

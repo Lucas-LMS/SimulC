@@ -775,6 +775,26 @@ export default function TriagePage({
     onNavigate?.("clientes");
   };
 
+  const saveAndOpenRecommendations = () => {
+    const hasTypedName = Boolean(name.trim());
+    const fallbackLabel = `Cliente em triagem (${new Date().toLocaleDateString("pt-BR")})`;
+    const resolvedName = hasTypedName ? name.trim() : editingClient?.name || fallbackLabel;
+    const clientToSave = buildClientToSave(resolvedName);
+    if (editingClient) {
+      if (onUpdateClient) {
+        onUpdateClient(clientToSave);
+      } else {
+        onCreateClient(clientToSave);
+      }
+    } else {
+      onCreateClient(clientToSave);
+      setEditingClientId(clientToSave.id);
+    }
+    persistDraftWithClientId(clientToSave.id);
+    onNotify?.({ kind: "success", text: `Perfil de ${clientToSave.name} salvo — abrindo recomendações.` });
+    onNavigate?.("recomendacoes");
+  };
+
   const saveAndSimulateUnit = (unit: PortfolioUnit) => {
     const hasTypedName = Boolean(name.trim());
     const fallbackLabel = `Cliente em triagem (${new Date().toLocaleDateString("pt-BR")})`;
@@ -1691,6 +1711,9 @@ export default function TriagePage({
                 <div className="triage-footer-actions">
                   <button type="button" className="button button-quiet" onClick={() => void copySummaryText()}>
                     <Copy size={14} /> Copiar resumo WhatsApp
+                  </button>
+                  <button type="button" className="button button-quiet" onClick={saveAndOpenRecommendations}>
+                    <Sparkles size={14} /> Ver recomendações
                   </button>
                   <button type="button" className="button button-editorial-gold" onClick={saveClientOnly}>
                     <UserPlus size={14} /> Salvar só no CRM

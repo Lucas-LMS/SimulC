@@ -9,6 +9,11 @@
 !/.nojekyll
 !/LICENSE
 !/README.md
+!/docs/
+!/docs/RELEASE_SIMULC_ONLINE.md
+!/docs/QA_RELEASE_CHECKLIST.md
+!/docs/DEPLOY_GITHUB_PAGES.md
+!/docs/ROLLBACK.md
 !/package.json
 !/pnpm-lock.yaml
 !/pnpm-workspace.yaml

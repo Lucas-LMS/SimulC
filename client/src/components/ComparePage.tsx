@@ -46,16 +46,19 @@ const deliveryFor = (simulation: SimulationRecord, unit?: PortfolioUnit) =>
 const financingFor = (simulation: SimulationRecord, price: number | null) => {
   const reported = simulation.gpmReportedFinancingAmountCents ?? null;
   const entered = simulation.financingAmountCents;
-  const cap = price === null || price <= 0 ? null : Math.floor(price * 0.8);
+  if (!price || price <= 0) {
+    return { reported, entered, used: 0, cap: null, manualOverride: false, capped: false };
+  }
+  const cap = Math.floor(price * 0.8);
   const validEntered =
-    entered !== null && Number.isFinite(entered) && entered >= 0 && (price === null || (price > 0 && entered <= price))
+    entered !== null && Number.isFinite(entered) && entered >= 0 && entered <= price
       ? entered
       : null;
   const manualOverride = Boolean(
-    validEntered !== null && simulation.financingManualOverride && cap !== null && validEntered > cap,
+    validEntered !== null && simulation.financingManualOverride && validEntered > cap,
   );
-  const used = validEntered === null ? null : manualOverride || cap === null ? validEntered : Math.min(validEntered, cap);
-  const capped = !manualOverride && validEntered !== null && cap !== null && validEntered > cap;
+  const used = validEntered === null ? null : manualOverride ? validEntered : Math.min(validEntered, cap);
+  const capped = !manualOverride && validEntered !== null && validEntered > cap;
   return { reported, entered, used, cap, manualOverride, capped };
 };
 

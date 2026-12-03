@@ -89,6 +89,15 @@ const SOURCE_KIND_TONE: Record<DossierSourceKind, "ok" | "warning" | "neutral"> 
   pending: "warning",
 };
 
+const sanitizeHttpUrl = (raw: string): string | null => {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+};
+
 const TECHNICAL_FIELDS: Array<{
   key: keyof Pick<
     ProjectDossier,
@@ -260,7 +269,9 @@ export default function DossiePage({
       if (!isPdf && !isImg) continue;
 
       try {
-        const blob = await getLocalMaterialBlob(mat.storagePath);
+        if (!mat.storagePath.startsWith("local:")) continue;
+        const localId = mat.storagePath.slice("local:".length);
+        const blob = await getLocalMaterialBlob(localId, mat.mimeType, mat.name);
         if (!blob) continue;
         const contentHash = await computeBlobHash(blob);
         const alreadySameHash =
@@ -298,8 +309,28 @@ export default function DossiePage({
           };
           working = mergeMasterplanIntoDossier(working, analysis, docMeta, extractedFacts);
           processedCount += 1;
-        } else if (isPdf) {
-          const pages = await extractPdfPagesText(blob, 24);
+        } else if (isPdf || (isImg && (docType === "planta_unidade" || docType === "planta_area_comum"))) {
+          let pages: Array<{ page: number; text: string }> = [];
+          let ocrUsed = false;
+          if (isPdf) {
+            pages = await extractPdfPagesText(blob, 24);
+          } else {
+            const { createWorker, PSM } = await import("tesseract.js");
+            const worker = await createWorker("por");
+            try {
+              if (typeof worker.setParameters === "function" && PSM?.SPARSE_TEXT !== undefined) {
+                await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+              }
+              const ocrResult = await worker.recognize(blob);
+              const text = ocrResult.data.text.trim();
+              if (text) {
+                pages = [{ page: 1, text }];
+                ocrUsed = true;
+              }
+            } finally {
+              await worker.terminate();
+            }
+          }
           if (!pages.length) continue;
           const sourceKind: DossierSourceKind = mat.category === "tabelas" ? "commercial_table" : "book_pdf";
           const extracted = extractDossierFactsFromPages(
@@ -319,7 +350,7 @@ export default function DossiePage({
             const floorPlans = parseFloorPlanFromPages(pages, mat.name, {
               docType,
               sourceDate: mat.uploadedAt.slice(0, 10),
-              ocrUsed: false,
+              ocrUsed,
             });
             fpCount = floorPlans.length;
             working = mergeFloorPlansIntoDossier(working, floorPlans);
@@ -332,7 +363,7 @@ export default function DossiePage({
             processedAt: new Date().toISOString(),
             documentDate: mat.uploadedAt.slice(0, 10),
             pageCount: pages.length,
-            ocrUsed: false,
+            ocrUsed,
             extractedItemCount:
               extracted.amenities.length + extracted.differentials.length + extracted.typologies.length + fpCount,
           };
@@ -792,8 +823,12 @@ export default function DossiePage({
                   className="button button-quiet button-small"
                   onClick={async () => {
                     const txt = buildDossierWhatsappSummary(dossier, projectUnits, workspace.brokerProfile);
-                    await navigator.clipboard.writeText(txt);
-                    onNotify?.({ kind: "success", text: "Resumo do dossiê copiado para WhatsApp!" });
+                    try {
+                      await navigator.clipboard.writeText(txt);
+                      onNotify?.({ kind: "success", text: "Resumo do dossiê copiado para WhatsApp!" });
+                    } catch {
+                      onNotify?.({ kind: "error", text: "Não foi possível copiar para a área de transferência." });
+                    }
                   }}
                 >
                   <Copy size={14} /> WhatsApp
@@ -980,15 +1015,25 @@ export default function DossiePage({
                             </small>
                           </div>
                         ))}
-                        {dossier.externalReferences.map((ext, idx) => (
-                          <div key={`${ext.url}-${idx}`} className="dossier-poi-item">
-                            <strong>{ext.title}</strong>
-                            <small>{ext.summary}</small>
-                            <a href={ext.url} target="_blank" rel="noopener noreferrer" className="text-button" style={{ fontSize: 11.5 }}>
-                              <ExternalLink size={12} /> {ext.sourceType === "cury_oficial" ? "Cury Oficial" : "Fonte Externa"} · {ext.consultedAt}
-                            </a>
-                          </div>
-                        ))}
+                        {dossier.externalReferences.map((ext, idx) => {
+                          const safeUrl = sanitizeHttpUrl(ext.url);
+                          const label = `${ext.sourceType === "cury_oficial" ? "Cury Oficial" : "Fonte Externa"} · ${ext.consultedAt}`;
+                          return (
+                            <div key={`${ext.url}-${idx}`} className="dossier-poi-item">
+                              <strong>{ext.title}</strong>
+                              <small>{ext.summary}</small>
+                              {safeUrl ? (
+                                <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-button" style={{ fontSize: 11.5 }}>
+                                  <ExternalLink size={12} /> {label}
+                                </a>
+                              ) : (
+                                <span className="small-note" style={{ fontSize: 11.5 }}>
+                                  {label}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
                         {dossier.accessRoutes.length === 0 && dossier.externalReferences.length === 0 && (
                           <p className="small-note">Sem acessos ou links externos registrados ainda.</p>
                         )}
@@ -1278,6 +1323,7 @@ export default function DossiePage({
 
                       <div>
                         <input
+                          aria-label={field.label}
                           value={trace.value ?? ""}
                           placeholder={field.placeholder}
                           onChange={(e) => handleManualFieldSave(field.key, e.target.value, false)}

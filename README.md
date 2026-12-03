@@ -20,7 +20,15 @@ Uma mesa de trabalho para transformar dados de clientes e referências de empree
 - **Funil comercial & gestão de simulações**: acompanhar status (`Rascunho`, `Enviada`, `Negociação`, `Pasta`, `Fechada`), registrar próximo passo, filtrar por estágio, duplicar cenários e excluir simulações diretamente no painel.
 - **Recomendações inteligentes**: cruzar região, tipologia, entrega e dados financeiros informados.
 - **Importação local de tabelas e GPM**: extrair texto/OCR de PDFs e imagens raster no navegador com revisão obrigatória.
-- **Portabilidade e nuvem privada**: exportar/restaurar backups JSON, contar com cópias automáticas locais e sincronizar opcionalmente entre dispositivos com Google e Firebase.
+- **Dossiê Inteligente & Masterplan Viewer**: consolidar Books, Masterplans, Plantas e Tabelas com segmentação visual, OCR com caixas delimitadoras, cruzamento de fontes e revisão humana.
+- **Portabilidade e nuvem privada**: exportar/restaurar backups JSON com snapshot de segurança pré-restauração, contar com cópias automáticas locais e sincronizar opcionalmente entre dispositivos com Google e Firebase.
+
+## Documentação da Release
+
+- [Notas da Release Online](docs/RELEASE_SIMULC_ONLINE.md)
+- [Checklist de QA](docs/QA_RELEASE_CHECKLIST.md)
+- [Guia de Deploy (GitHub Pages)](docs/DEPLOY_GITHUB_PAGES.md)
+- [Procedimento de Rollback](docs/ROLLBACK.md)
 
 ## Privacidade e sincronização
 

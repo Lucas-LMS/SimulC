@@ -674,16 +674,29 @@ export default function Dashboard({
                         </small>
                       </button>
                       {client?.phone && (
-                        <a
-                          href={whatsappLink(client.phone, waText)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="icon-button"
-                          title={`Enviar follow-up no WhatsApp para ${client.name}`}
-                          aria-label={`WhatsApp de ${client.name}`}
-                        >
-                          <MessageSquare size={14} />
-                        </a>
+                        client.whatsappOptOut ? (
+                          <button
+                            type="button"
+                            className="icon-button"
+                            disabled
+                            style={{ opacity: 0.45, cursor: "not-allowed" }}
+                            title={`${client.name} pediu para não receber contato (opt-out)`}
+                            aria-label={`WhatsApp bloqueado para ${client.name} (opt-out)`}
+                          >
+                            <MessageSquare size={14} />
+                          </button>
+                        ) : (
+                          <a
+                            href={whatsappLink(client.phone, waText)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="icon-button"
+                            title={`Enviar follow-up no WhatsApp para ${client.name}`}
+                            aria-label={`WhatsApp de ${client.name}`}
+                          >
+                            <MessageSquare size={14} />
+                          </a>
+                        )
                       )}
                     </div>
                   );

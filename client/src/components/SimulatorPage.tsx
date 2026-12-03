@@ -1008,7 +1008,7 @@ export default function SimulatorPage({
               <div className="form-field"><MoneyField label="Financiamento adotado nesta simulação" value={draft.financingAmountCents} onChange={(value) => update({ financingAmountCents: value, financingManualOverride: value !== null && priceCents > 0 && value > Math.floor(priceCents * 0.8) })} hint="Importações e projeções são limitadas a 80%; acima disso, o cálculo só usa o valor se você o editar manualmente." />{draft.gpmReportedFinancingAmountCents !== null && draft.gpmReportedFinancingAmountCents !== undefined && draft.financingAmountCents !== null && draft.gpmReportedFinancingAmountCents !== draft.financingAmountCents && <div className="field-note price-cap-note"><Info size={14} /><span>GPM reportou {formatBRL(draft.gpmReportedFinancingAmountCents)}{draft.gpmReportedPriceReferenceCents ? ` para base de ${formatBRL(draft.gpmReportedPriceReferenceCents)}` : ""}. Valor informado/adotado no cenário: {formatBRL(draft.financingAmountCents)}; confira a origem e o efeito do teto.</span></div>}{draft.financingAmountCents !== null && priceCents > 0 && draft.financingAmountCents > priceCents * 0.8 && <div className="flow-alert danger-alert"><AlertCircle size={15} /><span>{draft.financingManualOverride ? `Override manual: o cálculo usa ${formatBRL(draft.financingAmountCents)}, acima do teto indicativo de 80% (${formatBRL(Math.floor(priceCents * 0.8))}); confirme com a Caixa.` : `Valor salvo acima do teto indicativo de 80% (${formatBRL(Math.floor(priceCents * 0.8))}); até uma edição manual explícita, o cálculo usa o teto.`}</span><button className="button button-small button-quiet" onClick={() => update({ financingAmountCents: Math.floor(priceCents * 0.8), financingManualOverride: false, gpmReportedFinancingAmountCents: draft.gpmReportedFinancingAmountCents ?? draft.financingAmountCents, gpmReportedPriceReferenceCents: draft.gpmReportedPriceReferenceCents ?? priceCents })}>Aplicar teto de 80%</button></div>}</div>
               <div className="form-field"><MoneyField label="1ª parcela PRICE estimada" value={draft.firstPriceInstallmentCents} onChange={(value) => update({ firstPriceInstallmentCents: value })} />{draft.gpmReportedFirstPriceInstallmentCents !== null && draft.gpmReportedFirstPriceInstallmentCents !== undefined && draft.firstPriceInstallmentCents !== null && draft.gpmReportedFirstPriceInstallmentCents !== draft.firstPriceInstallmentCents && <div className="field-note"><Info size={14} /><span>GPM reportou {formatBRL(draft.gpmReportedFirstPriceInstallmentCents)}{draft.gpmReportedPriceReferenceCents ? ` para base de ${formatBRL(draft.gpmReportedPriceReferenceCents)}` : ""}. Valor usado: {formatBRL(draft.firstPriceInstallmentCents)}; projeção proporcional ao preço, não novo cálculo bancário.</span></div>}</div>
               <div className="form-field">
-                <label className="form-field"><span>Prazo da simulação</span><div className="unit-control"><input type="number" min="1" value={draft.financingTermMonths ?? ""} onChange={(e) => update({ financingTermMonths: e.target.value ? Number(e.target.value) : null })} placeholder="—" /><span>meses</span></div></label>
+                <label className="form-field"><span>Prazo da simulação</span><div className="unit-control"><input type="number" min="1" value={draft.financingTermMonths ?? ""} onChange={(e) => update({ financingTermMonths: e.target.value ? Math.max(0, Number(e.target.value) || 0) : null })} placeholder="—" /><span>meses</span></div></label>
                 <div className="preset-chips">
                   {[360, 420].map((term) => (
                     <button key={term} type="button" className={`preset-chip ${draft.financingTermMonths === term ? "accent" : ""}`} onClick={() => update({ financingTermMonths: term })}>{term}m</button>
@@ -1612,17 +1612,28 @@ export default function SimulatorPage({
                       )}
                     </div>
                     <div className="whatsapp-mode-pills no-print" role="group" aria-label="Modalidade na mensagem">
-                      {(["ambas", "caixa", "direta"] as const).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          className={`mode-pill ${whatsappMode === m && customWhatsappText === null ? "active" : ""}`}
-                          onClick={() => { setWhatsappMode(m); setCustomWhatsappText(null); }}
-                        >
-                          {m === "ambas" ? "Ambas" : m === "caixa" ? "Só Caixa" : "Só Direta"}
-                        </button>
-                      ))}
+                      {(["ambas", "caixa", "direta"] as const).map((m) => {
+                        const directUnavailable = m === "ambas" && !calculation.directVisible;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={directUnavailable}
+                            title={directUnavailable ? "Ative/configure a Tabela Direta para enviar ambas as modalidades" : undefined}
+                            className={`mode-pill ${whatsappMode === m && customWhatsappText === null ? "active" : ""}`}
+                            onClick={() => { setWhatsappMode(m); setCustomWhatsappText(null); }}
+                          >
+                            {m === "ambas" ? "Ambas" : m === "caixa" ? "Só Caixa" : "Só Direta"}
+                          </button>
+                        );
+                      })}
                     </div>
+                    {whatsappMode === "ambas" && !calculation.directVisible && (
+                      <p className="field-note no-print">
+                        <Info size={13} />
+                        <span>Tabela Direta indisponível ou oculta nesta simulação; apenas a Modalidade A (Caixa) será incluída na mensagem e no card.</span>
+                      </p>
+                    )}
                     <div className="whatsapp-templates-bar no-print" aria-label="Atalhos rápidos de mensagem">
                       <span>Modelos rápidos:</span>
                       <div className="preset-chips">

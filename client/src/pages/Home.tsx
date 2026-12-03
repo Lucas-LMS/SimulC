@@ -152,6 +152,7 @@ function AppSidebar({
   cloudUser,
   brokerProfile,
   counts,
+  isOnline,
 }: {
   page: PageKey;
   setPage: (page: PageKey) => void;
@@ -160,6 +161,7 @@ function AppSidebar({
   cloudUser: User | null;
   brokerProfile?: BrokerProfile;
   counts?: Partial<Record<PageKey, number>>;
+  isOnline: boolean;
 }) {
   const brokerName = brokerProfile?.name?.trim() || "Lucas Silva";
   const brokerSubtitle = brokerProfile?.creci?.trim() || "Consultoria imobiliária";
@@ -199,9 +201,15 @@ function AppSidebar({
         ))}
       </nav>
       <div className="sidebar-bottom">
-        <div className="local-status">
+        <div className="local-status" role={!isOnline ? "status" : undefined}>
           <ShieldCheck size={16} />
-          <span>{cloudUser ? `Conta Google: ${cloudUser.email ?? "conectada"}` : "Dados salvos neste dispositivo"}</span>
+          <span>
+            {!isOnline
+              ? "Offline (modo local ativo)"
+              : cloudUser
+                ? `Conta Google: ${cloudUser.email ?? "conectada"}`
+                : "Dados salvos neste dispositivo"}
+          </span>
         </div>
         <button
           className={`nav-item ${page === "configuracoes" ? "active" : ""}`}
@@ -223,8 +231,19 @@ function AppSidebar({
             <strong>{brokerName}</strong>
             <small>{brokerSubtitle}</small>
           </div>
-          <span className="online-dot" />
+          <span
+            className="online-dot"
+            style={isOnline ? undefined : { background: "#d97706", boxShadow: "none" }}
+            title={isOnline ? "Online" : "Offline (modo local ativo)"}
+            aria-label={isOnline ? "Online" : "Offline (modo local ativo)"}
+          />
         </button>
+        <div
+          className="sidebar-version"
+          style={{ fontSize: 11, color: "var(--ink-muted, #64748b)", padding: "2px 10px 0", opacity: 0.78 }}
+        >
+          SimulC v1.0.0
+        </div>
       </div>
     </aside>
   );
@@ -508,7 +527,7 @@ function SettingsPage({
       <section className="reference-alert">
         <CircleHelp size={18} />
         <div>
-          <strong>Sobre a base Cury</strong>
+          <strong>Sobre a base Cury · SimulC v1.0.0</strong>
           <p>
             O catálogo inicial está marcado como referência de nov/2026. Confirme preço, unidade, tabela e entrega no
             espelho oficial antes de usar com o cliente. Este aplicativo não consulta disponibilidade ao vivo nem
@@ -527,6 +546,7 @@ export default function Home() {
   const [activeSimulation, setActiveSimulation] = useState<SimulationRecord | null>(null);
   const [dossierProjectName, setDossierProjectName] = useState<string>("");
   const [mobileNav, setMobileNav] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== "undefined" ? navigator.onLine : true));
   const [saveState, setSaveState] = useState<"saved" | "saving" | "error">("saved");
   const [dark, setDark] = useState(() => window.localStorage.getItem("cury-fluxo-theme") === "dark");
   const [cloudUser, setCloudUser] = useState<User | null>(null);
@@ -603,6 +623,17 @@ export default function Home() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mobileNav]);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
 
   const replaceWorkspaceCleanly = useCallback((incoming: WorkspaceData) => {
     setWorkspace(incoming);
@@ -1069,18 +1100,26 @@ export default function Home() {
         cloudUser={cloudUser}
         brokerProfile={workspace.brokerProfile}
         counts={sidebarCounts}
+        isOnline={isOnline}
         setPage={(next) => {
           setPage(next);
           setMobileNav(false);
         }}
       />
       {mobileNav && (
-        <div className="mobile-scrim" onClick={() => setMobileNav(false)}>
+        <div
+          className="mobile-scrim"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu de navegação"
+          onClick={() => setMobileNav(false)}
+        >
           <AppSidebar
             page={page}
             cloudUser={cloudUser}
             brokerProfile={workspace.brokerProfile}
             counts={sidebarCounts}
+            isOnline={isOnline}
             setPage={(next) => {
               setPage(next);
               setMobileNav(false);
@@ -1258,6 +1297,7 @@ export default function Home() {
                 workspace={workspace}
                 setWorkspace={setWorkspace}
                 onSimulate={(clientId) => startSimulation(clientId)}
+                onSelectClient={setActiveClientId}
                 onLoadSimulation={loadSimulation}
                 onNavigate={setPage}
                 onNotify={notify}
@@ -1311,6 +1351,7 @@ export default function Home() {
             {page === "recomendacoes" && (
               <RecommendationsPage
                 workspace={workspace}
+                activeClientId={activeClientId}
                 onLoadSimulation={loadSimulation}
                 onNavigate={setPage}
               />
@@ -1359,6 +1400,7 @@ export default function Home() {
             key={id}
             type="button"
             className={`mobile-bottom-item ${page === id ? "active" : ""}`}
+            aria-current={page === id ? "page" : undefined}
             onClick={() => setPage(id)}
           >
             <Icon size={18} strokeWidth={1.85} />
@@ -1368,6 +1410,8 @@ export default function Home() {
         <button
           type="button"
           className={`mobile-bottom-item ${mobileNav ? "active" : ""}`}
+          aria-expanded={mobileNav}
+          aria-label="Abrir menu de navegação"
           onClick={() => setMobileNav(true)}
         >
           <Menu size={18} strokeWidth={1.85} />

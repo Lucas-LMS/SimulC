@@ -548,11 +548,12 @@ export function ComparisonVisualChart({ items }: { items: ComparisonChartItem[] 
         <div className="comp-chart-rows">
           {items.map((item, idx) => {
             const scale = item.priceCents / maxPrice;
-            const total = Math.max(1, item.actCents + item.monthlyTotalCents + item.annualTotalCents + item.financingCents);
-            const wAct = (item.actCents / total) * 100 * scale;
-            const wMonthly = (item.monthlyTotalCents / total) * 100 * scale;
-            const wAnnual = (item.annualTotalCents / total) * 100 * scale;
-            const wFin = (item.financingCents / total) * 100 * scale;
+            const total = item.actCents + item.monthlyTotalCents + item.annualTotalCents + item.financingCents;
+            const denom = Math.max(1, item.priceCents, total);
+            const wAct = (item.actCents / denom) * 100 * scale;
+            const wMonthly = (item.monthlyTotalCents / denom) * 100 * scale;
+            const wAnnual = (item.annualTotalCents / denom) * 100 * scale;
+            const wFin = (item.financingCents / denom) * 100 * scale;
             return (
               <div className="comp-chart-row" key={item.id}>
                 <div className="comp-chart-label">

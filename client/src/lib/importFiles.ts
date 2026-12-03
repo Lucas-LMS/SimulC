@@ -326,8 +326,11 @@ export const parseTableFile = async (
   if (file.size > MAX_FILE_BYTES) {
     throw new Error("Arquivo acima de 25 MB. Divida a tabela em arquivos menores para importação.");
   }
-  const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-  const isImage = isSafeRasterImageMime(file.type);
+  const lowerName = file.name.toLowerCase();
+  const isPdf = file.type === "application/pdf" || lowerName.endsWith(".pdf");
+  const safeRasterExtensions = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".heic", ".heif"];
+  const hasSafeRasterExtension = safeRasterExtensions.some((ext) => lowerName.endsWith(ext));
+  const isImage = isSafeRasterImageMime(file.type) || (file.type === "" && hasSafeRasterExtension);
   if (!isPdf && !isImage) {
     throw new Error("Formato não suportado. Envie PDF ou imagem raster (JPG, PNG, WebP, BMP, GIF ou HEIC).");
   }
