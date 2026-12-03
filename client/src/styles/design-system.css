@@ -949,6 +949,9 @@ body {
     flex: 1 1 auto;
     overflow: hidden;
   }
+  .topbar-left .mobile-menu {
+    flex-shrink: 0;
+  }
   .topbar-left .breadcrumb-root,
   .topbar-left > svg {
     display: none;

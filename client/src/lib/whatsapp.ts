@@ -327,3 +327,103 @@ export const buildInternalSummary = (ctx: MessageContext): string => {
   ];
   return lines.join("\n");
 };
+
+export type WhatsappStageTemplateKey =
+  | "primeiro_contato"
+  | "pos_triagem"
+  | "envio_proposta"
+  | "followup_negociacao"
+  | "reativacao";
+
+export const STAGE_WHATSAPP_TEMPLATES: Array<{
+  key: WhatsappStageTemplateKey;
+  label: string;
+  description: string;
+}> = [
+  {
+    key: "primeiro_contato",
+    label: "1º Contato",
+    description: "Apresentação inicial e abertura de conversa sobre região, quartos e momento de compra.",
+  },
+  {
+    key: "pos_triagem",
+    label: "Pós-triagem",
+    description: "Confirma o recebimento do perfil e alinha o levantamento de opções compatíveis no catálogo.",
+  },
+  {
+    key: "envio_proposta",
+    label: "Envio de proposta",
+    description: "Acompanha a pré-simulação ilustrativa reforçando tabela vigente, disponibilidade e análise bancária.",
+  },
+  {
+    key: "followup_negociacao",
+    label: "Follow-up em negociação",
+    description: "Retoma o atendimento para tirar dúvidas de ato/fluxo ou convidar para visita ao stand.",
+  },
+  {
+    key: "reativacao",
+    label: "Reativação de lead",
+    description: "Reaproximação consultiva para verificar se o plano de compra segue ativo e atualizar condições.",
+  },
+];
+
+export const buildStageWhatsappMessage = (
+  stage: WhatsappStageTemplateKey,
+  client: ClientProfile,
+  broker?: BrokerProfile,
+  unitLabel?: string,
+): string => {
+  const clientName = client?.name ? sanitizeInline(client.name) : "";
+  const greeting = `Olá${clientName ? `, ${clientName}` : ""}!`;
+  const brokerName = sanitizeInline(broker?.name || "Lucas Silva");
+  const brokerCreci = broker?.creci?.trim() ? ` (${sanitizeInline(broker.creci)})` : "";
+  const safeUnit = unitLabel ? sanitizeInline(unitLabel) : "";
+  const desiredArea = client?.preferences?.desiredAreas ? sanitizeInline(client.preferences.desiredAreas) : "";
+
+  switch (stage) {
+    case "primeiro_contato":
+      return [
+        `${greeting} Aqui é *${brokerName}*${brokerCreci}, da consultoria da *Cury Construtora*. 😊`,
+        "",
+        `Vi seu interesse em imóveis${desiredArea ? ` na região de *${desiredArea}*` : ""}${safeUnit ? ` (${safeUnit})` : ""} e queria entender o que faz mais sentido para você hoje: número de quartos, prazo de entrega e faixa de parcela confortável.`,
+        "",
+        "Quando podemos conversar rapidinho para montar uma pré-simulação ilustrativa para o seu perfil?",
+      ].join("\n");
+
+    case "pos_triagem":
+      return [
+        `${greeting} Aqui é *${brokerName}*${brokerCreci}. Obrigado por compartilhar suas preferências iniciais para a triagem!`,
+        "",
+        `Com base no que você informou${desiredArea ? ` (*${desiredArea}*)` : ""}, já estou selecionando as opções do catálogo que melhor conversam com o seu momento${safeUnit ? `, incluindo *${safeUnit}*` : ""}.`,
+        "",
+        "_Qualquer fluxo inicial é ilustrativo e sujeito à tabela vigente, disponibilidade e análise bancária oficial._ Prefere receber os cenários por aqui ou alinharmos em uma ligação rápida?",
+      ].join("\n");
+
+    case "envio_proposta":
+      return [
+        `${greeting} Aqui é *${brokerName}*${brokerCreci}. Acabei de montar a pré-simulação ilustrativa${safeUnit ? ` para *${safeUnit}*` : ""} para avaliarmos juntos.`,
+        "",
+        "Organizei o resumo de ato, mensais e anuais para facilitar a comparação. _Os valores são referenciais e dependem de disponibilidade de unidade, tabela vigente e análise de crédito junto à Caixa/mesa comercial._",
+        "",
+        "Ficou alguma dúvida sobre o cronograma ou gostaria de testar algum ajuste de entrada?",
+      ].join("\n");
+
+    case "followup_negociacao":
+      return [
+        `${greeting} Tudo bem? Aqui é *${brokerName}*${brokerCreci}.`,
+        "",
+        `Passando para saber se conseguiu analisar com calma a pré-simulação${safeUnit ? ` de *${safeUnit}*` : ""} e se faz sentido ajustarmos ato, fluxo mensal ou compararmos outra tipologia.`,
+        "",
+        "Se preferir, também podemos agendar uma visita ao stand para tirar dúvidas presencialmente. Qual o melhor horário para você?",
+      ].join("\n");
+
+    case "reativacao":
+      return [
+        `${greeting} Aqui é *${brokerName}*${brokerCreci}, da consultoria *Cury Construtora*. Faz um tempinho desde o nosso último contato${safeUnit ? ` sobre *${safeUnit}*` : ""}.`,
+        "",
+        `Queria saber se a busca pelo seu imóvel continua nos planos${desiredArea ? ` na região de *${desiredArea}*` : ""}. Se fizer sentido, posso atualizar as simulações conforme a tabela vigente e checar novas opções disponíveis.`,
+        "",
+        "Podemos retomar esta semana? 🙂",
+      ].join("\n");
+  }
+};

@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Calculator,
+  CalendarDays,
   Check,
   ClipboardCheck,
   ClipboardPaste,
@@ -32,7 +33,9 @@ import { normalizeSimulationStatus, SIMULATION_STATUS_META } from "../lib/insigh
 import CurrencyInput from "./CurrencyInput";
 import { parseTableFile } from "../lib/importFiles";
 import { parseGpmText } from "../lib/gpm";
-import { formatWhatsappHref } from "../lib/whatsapp";
+import { buildStageWhatsappMessage, formatWhatsappHref, STAGE_WHATSAPP_TEMPLATES, type WhatsappStageTemplateKey } from "../lib/whatsapp";
+import { evaluateClientPriority } from "../lib/crm";
+import { downloadFollowUpIcs } from "../lib/calendar";
 import { getImageFromClipboardData, readClipboardImage } from "../lib/clipboard";
 import "../styles/modules.css";
 
@@ -148,6 +151,8 @@ export default function ClientsPage({
   const [contactChannel, setContactChannel] = useState<"whatsapp" | "ligacao" | "visita" | "simulacao" | "outro">("whatsapp");
   const [contactSummary, setContactSummary] = useState("");
   const [showAllContacts, setShowAllContacts] = useState(false);
+  const [sortByPriority, setSortByPriority] = useState(true);
+  const [waStage, setWaStage] = useState<WhatsappStageTemplateKey>("primeiro_contato");
 
   const simCountByClientId = useMemo(() => {
     const map = new Map<string, number>();
@@ -158,9 +163,18 @@ export default function ClientsPage({
     return map;
   }, [workspace.simulations]);
 
+  const priorityByClientId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateClientPriority>>();
+    for (const c of workspace.clients) {
+      const sims = workspace.simulations.filter((s) => s.clientId === c.id);
+      map.set(c.id, evaluateClientPriority(c, sims));
+    }
+    return map;
+  }, [workspace.clients, workspace.simulations]);
+
   const clients = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("pt-BR");
-    return workspace.clients.filter((client) => {
+    const list = workspace.clients.filter((client) => {
       if (query && !`${client.name} ${client.phone} ${client.preferences?.desiredAreas ?? ""}`.toLocaleLowerCase("pt-BR").includes(query)) {
         return false;
       }
@@ -173,7 +187,13 @@ export default function ClientsPage({
       }
       return true;
     });
-  }, [workspace.clients, search, walletFilter, simCountByClientId]);
+    if (sortByPriority) {
+      return [...list].sort(
+        (a, b) => (priorityByClientId.get(b.id)?.score ?? 0) - (priorityByClientId.get(a.id)?.score ?? 0),
+      );
+    }
+    return list;
+  }, [workspace.clients, search, walletFilter, simCountByClientId, sortByPriority, priorityByClientId]);
 
   const selected = workspace.clients.find((client) => client.id === selectedId);
   const fallbackBlank = useMemo(() => blankClient(), [selectedId]);
@@ -679,6 +699,14 @@ export default function ClientsPage({
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              className={`catalog-filter-chip subtle ${sortByPriority ? "active" : ""}`}
+              title="Ordenar clientes por urgência de retorno e potencial comercial"
+              onClick={() => setSortByPriority((v) => !v)}
+            >
+              Prioridade
+            </button>
           </div>
 
           {clients.length ? (
@@ -687,10 +715,7 @@ export default function ClientsPage({
                 const simsCount = simCountByClientId.get(client.id) ?? 0;
                 const hasPrice = Boolean(client.priceProfile?.financingAmountCents);
                 const hasFgts = (client.fgtsBalanceCents ?? 0) > 0;
-                const updatedTs = Date.parse(client.updatedAt);
-                const isStale = Number.isFinite(updatedTs) && Date.now() - updatedTs >= 7 * 86400000;
-                const todayIso = new Date().toISOString().slice(0, 10);
-                const followOverdue = Boolean(client.followUpDate && client.followUpDate <= todayIso);
+                const priority = priorityByClientId.get(client.id);
                 return (
                   <div key={client.id} className={`client-row-wrap ${form.id === client.id ? "selected" : ""}`}>
                     <button className="client-row" onClick={() => open(client)}>
@@ -701,19 +726,14 @@ export default function ClientsPage({
                         <strong>{client.name || "Sem nome"}</strong>
                         <small>{client.phone || "Telefone não informado"}</small>
                         <span className="client-row-tags">
+                          {priority && priority.score >= 60 && (
+                            <span className={`governance-pill tone-${priority.badgeTone}`} style={{ fontSize: 10, padding: "1px 6px" }}>
+                              {priority.reason}
+                            </span>
+                          )}
                           {hasPrice && <span className="client-tag tag-price">PRICE</span>}
                           {hasFgts && <span className="client-tag tag-fgts">FGTS</span>}
                           {simsCount > 0 && <span className="client-tag">{simsCount} sim.</span>}
-                          {followOverdue && (
-                            <span className="client-tag" style={{ background: "var(--sc-danger-soft)", color: "var(--sc-danger)" }}>
-                              Retorno
-                            </span>
-                          )}
-                          {!followOverdue && isStale && (
-                            <span className="client-tag" style={{ background: "var(--sc-warning-soft)", color: "var(--sc-warning)" }}>
-                              Parado ≥7d
-                            </span>
-                          )}
                         </span>
                       </span>
                       <span className="client-income">
@@ -902,11 +922,31 @@ export default function ClientsPage({
               </label>
               <label className="form-field">
                 <span>Próximo retorno (follow-up)</span>
-                <input
-                  type="date"
-                  value={form.followUpDate ?? ""}
-                  onChange={(event) => update({ followUpDate: event.target.value || undefined })}
-                />
+                <div className="select-with-action">
+                  <input
+                    type="date"
+                    value={form.followUpDate ?? ""}
+                    onChange={(event) => update({ followUpDate: event.target.value || undefined })}
+                  />
+                  {form.followUpDate && (
+                    <button
+                      type="button"
+                      className="button button-quiet button-small"
+                      title="Exportar lembrete (.ics) para Google Calendar / Outlook"
+                      onClick={() => {
+                        downloadFollowUpIcs({
+                          title: `Follow-up SimulC · ${form.name || "Cliente"}`,
+                          description: `${form.notes ? `${form.notes} — ` : ""}Telefone: ${form.phone || "não informado"}`,
+                          dateIso: form.followUpDate!,
+                          uid: `client-${form.id}-${form.followUpDate}`,
+                        });
+                        onNotify?.({ kind: "success", text: "Lembrete (.ics) baixado para sua agenda." });
+                      }}
+                    >
+                      <CalendarDays size={14} /> Agenda
+                    </button>
+                  )}
+                </div>
               </label>
               <label className="form-field">
                 <span>Origem do lead</span>
@@ -925,6 +965,55 @@ export default function ClientsPage({
                   placeholder="Ex.: cliente pediu cenário para maio/2029; anotar apenas fatos informados."
                 />
               </label>
+              <div className="form-field span-2">
+                <span>WhatsApp rápido por estágio (registra na linha do tempo)</span>
+                <div className="select-with-action" style={{ flexWrap: "wrap", gap: 8 }}>
+                  <select
+                    aria-label="Modelo de mensagem por estágio"
+                    value={waStage}
+                    onChange={(e) => setWaStage(e.target.value as WhatsappStageTemplateKey)}
+                    style={{ flex: "1 1 220px" }}
+                  >
+                    {STAGE_WHATSAPP_TEMPLATES.map((tpl) => (
+                      <option key={tpl.key} value={tpl.key}>
+                        {tpl.label} — {tpl.description}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="button button-quiet button-small"
+                    onClick={() => {
+                      const latestSim = clientSims[0];
+                      const unit = latestSim ? workspace.portfolio.find((u) => u.id === latestSim.propertyId) : undefined;
+                      const unitLabel = unit ? `${unit.project} (${unit.typology})` : undefined;
+                      const text = buildStageWhatsappMessage(waStage, form, workspace.brokerProfile, unitLabel);
+                      const href = formatWhatsappHref(form.phone, text);
+                      window.open(href, "_blank", "noopener,noreferrer");
+                      const tplLabel = STAGE_WHATSAPP_TEMPLATES.find((t) => t.key === waStage)?.label ?? waStage;
+                      const now = new Date().toISOString();
+                      const entry = {
+                        id: createId("contact"),
+                        date: now,
+                        channel: "whatsapp" as const,
+                        summary: `WhatsApp (${tplLabel})${unitLabel ? ` · ${unitLabel}` : ""}`,
+                      };
+                      const nextHistory = [entry, ...(form.contactHistory ?? [])].slice(0, 50);
+                      update({ contactHistory: nextHistory });
+                      if (selected) {
+                        setWorkspace((current) => ({
+                          ...current,
+                          clients: current.clients.map((c) =>
+                            c.id === selected.id ? { ...c, contactHistory: nextHistory, updatedAt: now } : c,
+                          ),
+                        }));
+                      }
+                    }}
+                  >
+                    <MessageSquare size={14} /> Abrir WhatsApp
+                  </button>
+                </div>
+              </div>
               <div className="form-field span-2">
                 <span>Linha do tempo de atendimento ({form.contactHistory?.length ?? 0})</span>
                 <div className="select-with-action" style={{ flexWrap: "wrap", gap: 8 }}>

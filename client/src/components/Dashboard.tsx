@@ -35,6 +35,7 @@ import { summarizeCatalogGovernance } from "../lib/catalogGovernance";
 import { isParkingOnlyUnit, isUnitPromotional, unitBasePrice, unitPricePerM2Cents } from "../lib/catalogGroups";
 import { formatBRL } from "../lib/money";
 import { formatWhatsappHref } from "../lib/whatsapp";
+import { summarizeCommercialFunnel } from "../lib/crm";
 
 interface Props {
   workspace: WorkspaceData;
@@ -177,6 +178,11 @@ export default function Dashboard({
     [workspace.clients],
   );
 
+  const commercialReport = useMemo(
+    () => summarizeCommercialFunnel(workspace.clients, workspace.simulations, Date.now(), workspace.portfolio),
+    [workspace.clients, workspace.simulations, workspace.portfolio],
+  );
+
   const filteredSimulations = useMemo(() => {
     const term = simSearch.trim().toLocaleLowerCase("pt-BR");
     return [...workspace.simulations]
@@ -314,7 +320,9 @@ export default function Dashboard({
               {pipelineMetrics.sentOrFurther > 0
                 ? `CONVERSÃO ${pipelineMetrics.winRatePct}% (${statusCounts.fechada}/${pipelineMetrics.sentOrFurther})`
                 : "CONTAS CLARAS · DECISÕES SEGURAS"}
-              {staleClientsCount > 0 ? ` · ${staleClientsCount} LEAD(S) PARADO(S) ≥7D` : ""}
+              {commercialReport.overdueFollowUpsCount > 0 ? ` · ${commercialReport.overdueFollowUpsCount} RETORNO(S) VENCIDO(S)` : ""}
+              {commercialReport.todayFollowUpsCount > 0 ? ` · ${commercialReport.todayFollowUpsCount} HOJE` : ""}
+              {staleClientsCount > 0 ? ` · ${staleClientsCount} PARADO(S) ≥7D` : ""}
             </span>
           </div>
         </div>
@@ -713,6 +721,28 @@ export default function Dashboard({
                     </span>
                     <ArrowRight size={14} />
                   </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {commercialReport.lossReasons.length > 0 && (
+            <section className="panel side-followup-panel">
+              <div className="side-panel-head">
+                <span className="side-note-icon accent-warm">
+                  <XCircle size={16} />
+                </span>
+                <div>
+                  <div className="eyebrow">ANÁLISE DE PERDAS</div>
+                  <h3>Motivos registrados</h3>
+                </div>
+              </div>
+              <div className="followup-list">
+                {commercialReport.lossReasons.slice(0, 4).map((item) => (
+                  <div key={item.reason} className="followup-row" style={{ justifyContent: "space-between" }}>
+                    <span style={{ fontSize: 12.5, color: "var(--sc-text)" }}>{item.reason}</span>
+                    <span className="governance-pill tone-neutral">{item.count}</span>
+                  </div>
                 ))}
               </div>
             </section>

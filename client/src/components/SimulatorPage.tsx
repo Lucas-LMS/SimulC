@@ -16,16 +16,19 @@ import { countMonthlyPayments, isShortOrImmediateDelivery, listMonthlyDates, mon
 import { buildInternalSummary, generateWhatsAppMessage } from "../lib/whatsapp";
 import {
   calculateDocumentationEstimate,
+  checkMcmvCeilingWarning,
   classifyIncomeBracket,
   evaluatePocketThermometer,
   MCMV_SBPE_BRACKETS,
   normalizeSimulationStatus,
   simulateInccSensitivity,
   simulatePriceVsSacComparison,
+  simulateScenarioSensitivity,
   SIMULATION_STATUS_META,
   SIMULATION_STATUS_ORDER,
 } from "../lib/insights";
 import { copyProposalCardToClipboard, downloadProposalCardPng } from "../lib/proposalCard";
+import { downloadFollowUpIcs } from "../lib/calendar";
 import { formatWhatsappHref } from "../lib/whatsapp";
 import { parseTableFile, type ImportProgress } from "../lib/importFiles";
 import { parseGpmText, type GpmSuggestions } from "../lib/gpm";
@@ -658,6 +661,14 @@ export default function SimulatorPage({
       ),
     [calculation.financingUsedCents, draft.financingTermMonths, priceSacAnnualRate],
   );
+  const mcmvCeilingWarning = useMemo(
+    () => checkMcmvCeilingWarning(familyIncome, priceCents > 0 ? priceCents : null),
+    [familyIncome, priceCents],
+  );
+  const scenarioSensitivity = useMemo(
+    () => simulateScenarioSensitivity(calculation.robust, priceCents > 0 ? priceCents : null, familyIncome),
+    [calculation.robust, priceCents, familyIncome],
+  );
 
   const buildCardPayload = () => ({
     client,
@@ -853,6 +864,15 @@ export default function SimulatorPage({
         </div>
       )}
       {estimatedPriceRange && <div className="reference-alert"><Info size={17} /><div><strong>Preço informado como faixa.</strong><p>Para esta prévia foi selecionado o menor valor da faixa ({formatBRL(property.priceLowCents)}). Confirme a unidade/andar ou altere o preço no campo abaixo; a premissa ficará visível na conferência.</p></div></div>}
+      {mcmvCeilingWarning && (
+        <div className="reference-alert">
+          <AlertCircle size={17} />
+          <div>
+            <strong>Atenção ao teto indicativo MCMV para esta renda.</strong>
+            <p>{mcmvCeilingWarning}</p>
+          </div>
+        </div>
+      )}
       <div className="simulator-layout">
         <div className="simulator-controls">
           <div className="sim-sections-bar no-print">
@@ -910,7 +930,37 @@ export default function SimulatorPage({
               <DateField label="Entrega / chaves" value={deliveryDate} onChange={(value) => { update({ deliveryOverride: value, annualDatesOverride: null, directAnnualDatesOverride: null, monthlyCountOverride: null, directMonthlyCountOverride: null }); if (value) setWorkspace((current) => ({ ...current, portfolio: current.portfolio.map((unit) => unit.id === property.id ? recordSimulationDelivery(unit, value) : unit) })); }} hint={deliveryDate ? "Ajuste se o mês da tabela estiver pendente; datas vindas do simulador ficam marcadas como premissa." : "O catálogo só informou o ano ou não trouxe a data. Escolha um mês apenas como premissa explícita."} />
               <label className="form-field"><span>Status da proposta</span><select value={normalizeSimulationStatus(draft.status)} onChange={(event) => { const nextStatus = event.target.value as SimulationStatus; update({ status: nextStatus, lossReason: nextStatus === "perdida" ? draft.lossReason : undefined, origin: nextStatus !== "rascunho" ? undefined : draft.origin }); }}>{SIMULATION_STATUS_ORDER.map((key) => <option key={key} value={key}>{SIMULATION_STATUS_META[key].label}</option>)}</select></label>
               <label className="form-field"><span>Próximo passo / follow-up</span><input value={draft.nextStep ?? ""} onChange={(event) => update({ nextStep: event.target.value })} placeholder="Ex.: Aguardando holerite para rodar GPM" /></label>
-              <label className="form-field"><span>Data de retorno (follow-up)</span><div className="date-control"><CalendarDays size={15} /><input type="date" value={draft.followUpDate ?? ""} onChange={(event) => update({ followUpDate: event.target.value || undefined })} /></div></label>
+              <label className="form-field">
+                <span>Data de retorno (follow-up)</span>
+                <div className="select-with-action">
+                  <div className="date-control" style={{ flex: 1 }}>
+                    <CalendarDays size={15} />
+                    <input
+                      type="date"
+                      value={draft.followUpDate ?? ""}
+                      onChange={(event) => update({ followUpDate: event.target.value || undefined })}
+                    />
+                  </div>
+                  {draft.followUpDate && (
+                    <button
+                      type="button"
+                      className="button button-quiet button-small"
+                      title="Exportar lembrete (.ics) para Google Calendar / Outlook"
+                      onClick={() => {
+                        downloadFollowUpIcs({
+                          title: `Follow-up SimulC · ${client?.name || property.project}`,
+                          description: `${property.project} (${property.typology})${draft.nextStep ? ` — Próximo passo: ${draft.nextStep}` : ""}`,
+                          dateIso: draft.followUpDate!,
+                          uid: `sim-${draft.id}-${draft.followUpDate}`,
+                        });
+                        onNotify?.({ kind: "success", text: "Lembrete (.ics) baixado para sua agenda." });
+                      }}
+                    >
+                      <CalendarDays size={14} /> Agenda
+                    </button>
+                  )}
+                </div>
+              </label>
               {normalizeSimulationStatus(draft.status) === "perdida" && (
                 <label className="form-field">
                   <span>Motivo da perda</span>
@@ -1439,6 +1489,32 @@ export default function SimulatorPage({
                         <strong>+{formatBRL(inccProjection.estimatedDeltaCents)}</strong>
                       </div>
                       <small className="small-note">Projeção ilustrativa com taxa fixa hipotética; não altera o fluxo nominal auditado acima. O INCC real (FGV) varia mês a mês.</small>
+                    </div>
+                  </details>
+                )}
+
+                {scenarioSensitivity && scenarioSensitivity.length > 0 && (
+                  <details className="insight-details no-print">
+                    <summary>
+                      <span><SlidersHorizontal size={13} /> <strong>Sensibilidade de entrada / ato (estimativa)</strong></span>
+                      <span className="insight-badge">3 cenários</span>
+                    </summary>
+                    <div className="insight-details-body">
+                      <div className="incc-grid">
+                        {scenarioSensitivity.map((item) => (
+                          <div key={item.id}>
+                            <small>{item.label.toUpperCase()}</small>
+                            <strong>{formatBRL(item.actCents)} ato</strong>
+                            <small style={{ display: "block", marginTop: 4 }}>
+                              {item.estimatedMonthlyCents !== null ? `${formatBRL(item.estimatedMonthlyCents)}/mês` : "Sem mensais"}
+                              {item.monthlyIncomePercent !== null ? ` · ${formatNumber(item.monthlyIncomePercent, 1)}% renda` : ""}
+                            </small>
+                          </div>
+                        ))}
+                      </div>
+                      <small className="small-note">
+                        Comparativo ilustrativo variando o ato em ±1% do preço do imóvel (estimativa indicativa; não representa aprovação bancária).
+                      </small>
                     </div>
                   </details>
                 )}
