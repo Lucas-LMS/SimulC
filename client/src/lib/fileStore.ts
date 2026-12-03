@@ -240,7 +240,7 @@ export const listProjectCovers = async (): Promise<Record<string, string>> => {
       request.onsuccess = () => {
         const cursor = request.result;
         if (cursor) {
-          if (typeof cursor.key === "string" && typeof cursor.value === "string") {
+          if (typeof cursor.key === "string" && typeof cursor.value === "string" && !cursor.key.startsWith("masterplan:")) {
             result[cursor.key] = cursor.value;
           }
           cursor.continue();
@@ -249,6 +249,27 @@ export const listProjectCovers = async (): Promise<Record<string, string>> => {
         }
       };
       request.onerror = () => reject(request.error ?? new Error("Não foi possível carregar capas locais."));
+    });
+  } finally {
+    db.close();
+  }
+};
+
+export const saveMasterplanPreview = async (previewKey: string, dataUrl: string): Promise<void> => {
+  if (typeof indexedDB === "undefined") return;
+  const fullKey = previewKey.startsWith("masterplan:") ? previewKey : `masterplan:${previewKey}`;
+  await saveProjectCover(fullKey, dataUrl);
+};
+
+export const getMasterplanPreview = async (previewKey: string): Promise<string | null> => {
+  if (typeof indexedDB === "undefined" || !previewKey) return null;
+  const fullKey = previewKey.startsWith("masterplan:") ? previewKey : `masterplan:${previewKey}`;
+  const db = await openDB();
+  try {
+    return await new Promise<string | null>((resolve, reject) => {
+      const request = db.transaction(COVER_STORE, "readonly").objectStore(COVER_STORE).get(fullKey);
+      request.onsuccess = () => resolve(typeof request.result === "string" ? request.result : null);
+      request.onerror = () => reject(request.error ?? new Error("Não foi possível carregar preview da masterplan."));
     });
   } finally {
     db.close();

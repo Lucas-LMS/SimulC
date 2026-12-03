@@ -3,6 +3,7 @@ import type { PaymentDate } from "../lib/models";
 import type { FlowScenario } from "../lib/calculator";
 import { formatBRL, formatNumber } from "../lib/money";
 import { listMonthlyDates, monthLabel, monthLabelCapitalized } from "../lib/schedule";
+import "../styles/simulator.css";
 
 export interface PriceCompositionProps {
   priceCents: number;
@@ -110,19 +111,24 @@ export function IncomeCommitmentGauge({
   incomeCents,
   priceInstallmentPercent,
 }: IncomeGaugeProps) {
+  const hasIncome = incomeCents !== null && incomeCents > 0;
+  const noMonthlyInstallments = monthlyCents === null && hasIncome;
+  const effectivePercent = percent !== null ? percent : noMonthlyInstallments ? 0 : null;
   const maxScale = 70;
-  const clamped = percent === null ? 0 : Math.max(0, Math.min(percent, maxScale));
+  const clamped = effectivePercent === null ? 0 : Math.max(0, Math.min(effectivePercent, maxScale));
   const angle = (clamped / maxScale) * 180;
   const pointer = polarToCartesian(110, 102, 78, angle);
 
   const zone =
-    percent === null
-      ? { label: "Informe a renda familiar", tone: "neutral" }
-      : percent <= 30
-        ? { label: "Faixa confortável (≤ 30%)", tone: "ok" }
-        : percent <= 50
-          ? { label: "Faixa de atenção (30%–50%)", tone: "attention" }
-          : { label: "Acima do limite (> 50%)", tone: "over" };
+    noMonthlyInstallments
+      ? { label: "Sem mensais", tone: "ok" }
+      : percent === null
+        ? { label: "Informe a renda familiar", tone: "neutral" }
+        : percent <= 30
+          ? { label: "Faixa confortável (≤ 30%)", tone: "ok" }
+          : percent <= 50
+            ? { label: "Faixa de atenção (30%–50%)", tone: "attention" }
+            : { label: "Acima do limite (> 50%)", tone: "over" };
 
   return (
     <div className="chart-card gauge-card">
@@ -134,7 +140,12 @@ export function IncomeCommitmentGauge({
       </div>
 
       <div className="gauge-svg-wrap">
-        <svg viewBox="0 0 220 120" className="gauge-svg" role="img" aria-label={`Comprometimento de renda: ${percent !== null ? `${formatNumber(percent, 1)}%` : "não informado"}`}>
+        <svg
+          viewBox="0 0 220 120"
+          className="gauge-svg"
+          role="img"
+          aria-label={`Comprometimento de renda: ${effectivePercent !== null ? `${formatNumber(effectivePercent, noMonthlyInstallments ? 0 : 1)}%` : "não informado"}`}
+        >
           {/* 0% - 30% */}
           <path d={describeArc(110, 102, 78, 0, (30 / maxScale) * 180)} fill="none" stroke="var(--chart-zone-ok)" strokeWidth="13" strokeLinecap="round" />
           {/* 30% - 50% */}
@@ -142,17 +153,21 @@ export function IncomeCommitmentGauge({
           {/* 50% - 70% */}
           <path d={describeArc(110, 102, 78, (50 / maxScale) * 180 + 3, 180)} fill="none" stroke="var(--chart-zone-over)" strokeWidth="13" strokeLinecap="round" />
 
-          {percent !== null && (
+          {effectivePercent !== null && (
             <>
-              <circle cx={pointer.x} cy={pointer.y} r="9" fill="var(--bg-surface, #fff)" stroke="var(--ink)" strokeWidth="3.5" />
+              <circle cx={pointer.x} cy={pointer.y} r="9" fill="var(--sc-surface, #fff)" stroke="var(--sc-text, #0f2e2c)" strokeWidth="3.5" />
             </>
           )}
 
           <text x="110" y="84" textAnchor="middle" className="gauge-value-text">
-            {percent !== null ? `${formatNumber(percent, 1)}%` : "—%"}
+            {noMonthlyInstallments ? "0%" : percent !== null ? `${formatNumber(percent, 1)}%` : "—%"}
           </text>
           <text x="110" y="102" textAnchor="middle" className="gauge-sub-text">
-            {monthlyCents !== null && incomeCents ? `${formatBRL(monthlyCents)} / ${formatBRL(incomeCents)}` : "sem renda informada"}
+            {noMonthlyInstallments
+              ? "0% da renda"
+              : monthlyCents !== null && hasIncome
+                ? `${formatBRL(monthlyCents)} / ${formatBRL(incomeCents)}`
+                : "sem renda informada"}
           </text>
         </svg>
       </div>
@@ -179,16 +194,59 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
   const [includeAct, setIncludeAct] = useState(false);
 
+  const actOnlyScenario = Boolean(
+    scenario &&
+      scenario.canCalculate &&
+      scenario.monthlyCount === 0 &&
+      scenario.annualPayments.length === 0 &&
+      scenario.actCents > 0,
+  );
+  const showActBar = includeAct || actOnlyScenario;
+
   const bars = useMemo(() => {
-    if (!scenario || !scenario.canCalculate || !scenario.monthlyCount || scenario.regularMonthlyCents === null) {
+    if (!scenario || !scenario.canCalculate || scenario.monthlyCount === null || scenario.monthlyCount < 0) {
       return [];
     }
-    const dates = listMonthlyDates(actDate, scenario.monthlyCount);
-    const annualByKey = new Map<string, number>();
+    if (scenario.monthlyCount > 0 && scenario.regularMonthlyCents === null) {
+      return [];
+    }
+    if (scenario.monthlyCount === 0 && scenario.annualPayments.length === 0 && scenario.actCents <= 0) {
+      return [];
+    }
+
+    const dates = scenario.monthlyCount > 0 ? listMonthlyDates(actDate, scenario.monthlyCount) : [];
+    const byMonthMap = new Map<
+      string,
+      { year: number; month: number; monthlyCents: number; annualCents: number }
+    >();
+
+    dates.forEach((d, idx) => {
+      const mCents =
+        idx === dates.length - 1 && scenario.finalMonthlyCents !== null
+          ? scenario.finalMonthlyCents
+          : scenario.regularMonthlyCents!;
+      const key = `${d.year}-${d.month}`;
+      byMonthMap.set(key, {
+        year: d.year,
+        month: d.month,
+        monthlyCents: mCents,
+        annualCents: 0,
+      });
+    });
+
     scenario.annualPayments.forEach((p) => {
-      if (p.amountCents) {
-        const key = `${p.year}-${p.month}`;
-        annualByKey.set(key, (annualByKey.get(key) ?? 0) + p.amountCents);
+      const key = `${p.year}-${p.month}`;
+      const existing = byMonthMap.get(key);
+      const amount = p.amountCents ?? 0;
+      if (existing) {
+        existing.annualCents += amount;
+      } else {
+        byMonthMap.set(key, {
+          year: p.year,
+          month: p.month,
+          monthlyCents: 0,
+          annualCents: amount,
+        });
       }
     });
 
@@ -202,7 +260,7 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
       totalCents: number;
     }> = [];
 
-    if (includeAct && scenario.actCents > 0) {
+    if (showActBar && scenario.actCents > 0) {
       items.push({
         key: "act",
         label: `Ato · ${monthLabelCapitalized(actDate)}`,
@@ -214,36 +272,35 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
       });
     }
 
-    dates.forEach((d, idx) => {
-      const mCents =
-        idx === dates.length - 1 && scenario.finalMonthlyCents !== null
-          ? scenario.finalMonthlyCents
-          : scenario.regularMonthlyCents!;
-      const aCents = annualByKey.get(`${d.year}-${d.month}`) ?? 0;
+    const sortedMonths = Array.from(byMonthMap.values()).sort(
+      (a, b) => a.year * 12 + a.month - (b.year * 12 + b.month),
+    );
+    sortedMonths.forEach((entry, idx) => {
+      const d = { year: entry.year, month: entry.month };
       items.push({
-        key: `${d.year}-${d.month}-${idx}`,
+        key: `${entry.year}-${entry.month}-${idx}`,
         label: monthLabelCapitalized(d),
         shortLabel: monthLabel(d, true),
         actCents: 0,
-        monthlyCents: mCents,
-        annualCents: aCents,
-        totalCents: mCents + aCents,
+        monthlyCents: entry.monthlyCents,
+        annualCents: entry.annualCents,
+        totalCents: entry.monthlyCents + entry.annualCents,
       });
     });
 
     return items;
-  }, [actDate, scenario, includeAct]);
+  }, [actDate, scenario, showActBar]);
 
   if (!bars.length || !scenario) return null;
 
-  const nonActMax = Math.max(
-    ...bars.filter((b) => b.actCents === 0).map((b) => b.totalCents),
-    1,
-  );
+  const nonActBars = bars.filter((b) => b.actCents === 0);
   const rawMaxTotal = Math.max(...bars.map((b) => b.totalCents), 1);
+  const nonActMax = nonActBars.length
+    ? Math.max(...nonActBars.map((b) => b.totalCents), 1)
+    : rawMaxTotal;
   // Evita que um Ato muito alto achate todas as barras mensais/anuais quando incluído
   const maxTotal =
-    includeAct && rawMaxTotal > nonActMax * 2.4
+    showActBar && nonActBars.length > 0 && rawMaxTotal > nonActMax * 2.4
       ? Math.round(nonActMax * 2.4)
       : rawMaxTotal;
   const chartW = 540;
@@ -258,7 +315,7 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
   const barW = Math.max(3, Math.min(18, step * 0.72));
 
   const regularY =
-    scenario.regularMonthlyCents !== null
+    scenario.monthlyCount && scenario.monthlyCount > 0 && scenario.regularMonthlyCents !== null
       ? padT + plotH - Math.min(1, scenario.regularMonthlyCents / maxTotal) * plotH
       : null;
 
@@ -272,24 +329,30 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
     return `${Math.round(reais)}`;
   };
 
+  const headline = activeBar
+    ? `${activeBar.label} · Total ${formatBRL(activeBar.totalCents)}`
+    : scenario.monthlyCount && scenario.monthlyCount > 0
+      ? `${scenario.monthlyCount} ${scenario.monthlyCount === 1 ? "mensal" : "mensais"}${scenario.annualPayments.length ? ` + ${scenario.annualPayments.length} ${scenario.annualPayments.length === 1 ? "anual" : "anuais"}` : ""}`
+      : scenario.annualPayments.length
+        ? `Sem mensais · ${scenario.annualPayments.length} ${scenario.annualPayments.length === 1 ? "anual" : "anuais"}`
+        : "Apenas Ato (sem mensais até as chaves)";
+
   return (
     <div className="chart-card timeline-card">
       <div className="chart-head">
         <div>
           <span className="eyebrow">DESEMBOLSO MÊS A MÊS ATÉ AS CHAVES</span>
-          <h4>
-            {activeBar
-              ? `${activeBar.label} · Total ${formatBRL(activeBar.totalCents)}`
-              : `${scenario.monthlyCount} mensais${scenario.annualPayments.length ? ` + ${scenario.annualPayments.length} anuais` : ""}`}
-          </h4>
+          <h4>{headline}</h4>
         </div>
-        <button
-          type="button"
-          className="text-button chart-scale-toggle no-print"
-          onClick={() => setIncludeAct((current) => !current)}
-        >
-          {includeAct ? "Ocultar Ato" : "Incluir Ato"}
-        </button>
+        {!actOnlyScenario && scenario.actCents > 0 && (
+          <button
+            type="button"
+            className="text-button chart-scale-toggle no-print"
+            onClick={() => setIncludeAct((current) => !current)}
+          >
+            {includeAct ? "Ocultar Ato" : "Incluir Ato"}
+          </button>
+        )}
       </div>
 
       {activeBar && (
@@ -354,7 +417,7 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
                 <>
                   <rect x={x} y={actY} width={barW} height={Math.max(1, actH)} rx="2.5" fill="var(--chart-act)" />
                   {actCapped && (
-                    <line x1={x - 1} y1={actY + 5} x2={x + barW + 1} y2={actY + 2} stroke="var(--bg-panel, #fff)" strokeWidth="2" />
+                    <line x1={x - 1} y1={actY + 5} x2={x + barW + 1} y2={actY + 2} stroke="var(--sc-surface, #fff)" strokeWidth="2" />
                   )}
                 </>
               )}
@@ -377,9 +440,13 @@ export function CashflowTimelineChart({ actDate, scenario }: CashflowTimelinePro
       </svg>
 
       <div className="timeline-legend">
-        <span><i style={{ background: "var(--chart-monthly)" }} /> Mensal</span>
-        <span><i style={{ background: "var(--chart-annual)" }} /> Pico anual</span>
-        {includeAct && <span><i style={{ background: "var(--chart-act)" }} /> Ato</span>}
+        {(scenario.monthlyCount ?? 0) > 0 && (
+          <span><i style={{ background: "var(--chart-monthly)" }} /> Mensal</span>
+        )}
+        {((scenario.monthlyCount ?? 0) > 0 || scenario.annualPayments.length > 0) && (
+          <span><i style={{ background: "var(--chart-annual)" }} /> Pico anual</span>
+        )}
+        {showActBar && <span><i style={{ background: "var(--chart-act)" }} /> Ato</span>}
       </div>
     </div>
   );
@@ -481,11 +548,12 @@ export function ComparisonVisualChart({ items }: { items: ComparisonChartItem[] 
         <div className="comp-chart-rows">
           {items.map((item, idx) => {
             const scale = item.priceCents / maxPrice;
-            const total = Math.max(1, item.actCents + item.monthlyTotalCents + item.annualTotalCents + item.financingCents);
-            const wAct = (item.actCents / total) * 100 * scale;
-            const wMonthly = (item.monthlyTotalCents / total) * 100 * scale;
-            const wAnnual = (item.annualTotalCents / total) * 100 * scale;
-            const wFin = (item.financingCents / total) * 100 * scale;
+            const total = item.actCents + item.monthlyTotalCents + item.annualTotalCents + item.financingCents;
+            const denom = Math.max(1, item.priceCents, total);
+            const wAct = (item.actCents / denom) * 100 * scale;
+            const wMonthly = (item.monthlyTotalCents / denom) * 100 * scale;
+            const wAnnual = (item.annualTotalCents / denom) * 100 * scale;
+            const wFin = (item.financingCents / denom) * 100 * scale;
             return (
               <div className="comp-chart-row" key={item.id}>
                 <div className="comp-chart-label">

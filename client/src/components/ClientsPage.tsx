@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Calculator,
+  CalendarDays,
   Check,
   ClipboardCheck,
   ClipboardPaste,
@@ -32,18 +33,23 @@ import { normalizeSimulationStatus, SIMULATION_STATUS_META } from "../lib/insigh
 import CurrencyInput from "./CurrencyInput";
 import { parseTableFile } from "../lib/importFiles";
 import { parseGpmText } from "../lib/gpm";
+import { buildStageWhatsappMessage, formatWhatsappHref, STAGE_WHATSAPP_TEMPLATES, type WhatsappStageTemplateKey } from "../lib/whatsapp";
+import { evaluateClientPriority } from "../lib/crm";
+import { downloadFollowUpIcs } from "../lib/calendar";
 import { getImageFromClipboardData, readClipboardImage } from "../lib/clipboard";
+import "../styles/modules.css";
 
 interface Props {
   workspace: WorkspaceData;
   setWorkspace: Dispatch<SetStateAction<WorkspaceData>>;
   onSimulate: (clientId: string) => void;
+  onSelectClient?: (clientId: string) => void;
   onLoadSimulation?: (simulation: SimulationRecord) => void;
   onNavigate?: (page: PageKey) => void;
   onNotify?: (toast: AppToast) => void;
 }
 
-type WalletFilter = "all" | "with-price" | "no-sim" | "with-fgts";
+type WalletFilter = "all" | "with-price" | "no-sim" | "with-fgts" | "stale";
 type ProfileTab = "triagem" | "financeiro" | "preferencias" | "simulacoes";
 
 const blankClient = (): ClientProfile => ({
@@ -83,13 +89,11 @@ const blankPriceProfile = (): ClientPriceProfile => ({
   updatedAt: new Date().toISOString(),
 });
 
-const normalizePhone = (phone: string) => phone.replace(/\D/g, "");
+const normalizePhone = (phone: string) => phone.replace(/\D/g, "").replace(/^0+/, "");
 
 const whatsappHref = (phone: string, name: string): string => {
-  const digits = normalizePhone(phone);
-  const full = digits.startsWith("55") ? digits : `55${digits}`;
   const greeting = name ? `Olá, ${name.split(" ")[0]}!` : "Olá!";
-  return `https://wa.me/${full}?text=${encodeURIComponent(greeting)}`;
+  return formatWhatsappHref(phone, greeting);
 };
 
 const indicativeIncomeBand = (incomeCents: number | null): string | null => {
@@ -127,6 +131,7 @@ export default function ClientsPage({
   workspace,
   setWorkspace,
   onSimulate,
+  onSelectClient,
   onLoadSimulation,
   onNavigate,
   onNotify,
@@ -145,6 +150,11 @@ export default function ClientsPage({
   const priceFileRef = useRef<HTMLInputElement>(null);
   const [priceImportBusy, setPriceImportBusy] = useState(false);
   const [priceImportNotice, setPriceImportNotice] = useState("");
+  const [contactChannel, setContactChannel] = useState<"whatsapp" | "ligacao" | "visita" | "simulacao" | "outro">("whatsapp");
+  const [contactSummary, setContactSummary] = useState("");
+  const [showAllContacts, setShowAllContacts] = useState(false);
+  const [sortByPriority, setSortByPriority] = useState(true);
+  const [waStage, setWaStage] = useState<WhatsappStageTemplateKey>("primeiro_contato");
 
   const simCountByClientId = useMemo(() => {
     const map = new Map<string, number>();
@@ -155,21 +165,41 @@ export default function ClientsPage({
     return map;
   }, [workspace.simulations]);
 
+  const priorityByClientId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateClientPriority>>();
+    for (const c of workspace.clients) {
+      const sims = workspace.simulations.filter((s) => s.clientId === c.id);
+      map.set(c.id, evaluateClientPriority(c, sims));
+    }
+    return map;
+  }, [workspace.clients, workspace.simulations]);
+
   const clients = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("pt-BR");
-    return workspace.clients.filter((client) => {
+    const list = workspace.clients.filter((client) => {
       if (query && !`${client.name} ${client.phone} ${client.preferences?.desiredAreas ?? ""}`.toLocaleLowerCase("pt-BR").includes(query)) {
         return false;
       }
       if (walletFilter === "with-price") return Boolean(client.priceProfile?.financingAmountCents);
       if (walletFilter === "no-sim") return (simCountByClientId.get(client.id) ?? 0) === 0;
       if (walletFilter === "with-fgts") return (client.fgtsBalanceCents ?? 0) > 0;
+      if (walletFilter === "stale") {
+        const ts = Date.parse(client.updatedAt);
+        return Number.isFinite(ts) && Date.now() - ts >= 7 * 86400000;
+      }
       return true;
     });
-  }, [workspace.clients, search, walletFilter, simCountByClientId]);
+    if (sortByPriority) {
+      return [...list].sort(
+        (a, b) => (priorityByClientId.get(b.id)?.score ?? 0) - (priorityByClientId.get(a.id)?.score ?? 0),
+      );
+    }
+    return list;
+  }, [workspace.clients, search, walletFilter, simCountByClientId, sortByPriority, priorityByClientId]);
 
   const selected = workspace.clients.find((client) => client.id === selectedId);
-  const form = draft ?? selected ?? blankClient();
+  const fallbackBlank = useMemo(() => blankClient(), [selectedId]);
+  const form = draft ?? selected ?? fallbackBlank;
   const leadRecommendations = useMemo(() => (leadReview ? recommendUnitsForLead(leadReview, workspace.portfolio) : []), [leadReview, workspace.portfolio]);
   const duplicateLead =
     leadReview && normalizePhone(leadReview.phone).length >= 8
@@ -273,15 +303,37 @@ export default function ClientsPage({
     setDraft(next);
     setProfileTab("triagem");
     setSavedNotice(false);
+    setContactSummary("");
+    setPriceImportNotice("");
+    setShowAllContacts(false);
   };
   const open = (client: ClientProfile) => {
     setSelectedId(client.id);
     setDraft(client);
     setProfileTab("triagem");
     setSavedNotice(false);
+    setContactSummary("");
+    setPriceImportNotice("");
+    setShowAllContacts(false);
   };
   const save = () => {
     if (!form.name.trim()) return;
+    const normalizedPhone = normalizePhone(form.phone);
+    const normalizedName = form.name.trim().toLocaleLowerCase("pt-BR");
+    const duplicateClient = workspace.clients.find(
+      (client) =>
+        client.id !== form.id &&
+        ((normalizedPhone.length >= 8 && normalizePhone(client.phone) === normalizedPhone) ||
+          client.name.trim().toLocaleLowerCase("pt-BR") === normalizedName),
+    );
+    if (
+      duplicateClient &&
+      !window.confirm(
+        `Já existe um perfil para "${duplicateClient.name}"${duplicateClient.phone ? ` (${duplicateClient.phone})` : ""}. Deseja salvar mesmo assim?`,
+      )
+    ) {
+      return;
+    }
     const next = { ...form, name: form.name.trim(), updatedAt: new Date().toISOString() };
     setWorkspace((current) => ({
       ...current,
@@ -653,6 +705,7 @@ export default function ClientsPage({
                 ["with-price", "Com PRICE"],
                 ["no-sim", "Sem proposta"],
                 ["with-fgts", "Com FGTS"],
+                ["stale", "Parados ≥7d"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -664,6 +717,14 @@ export default function ClientsPage({
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              className={`catalog-filter-chip subtle ${sortByPriority ? "active" : ""}`}
+              title="Ordenar clientes por urgência de retorno e potencial comercial"
+              onClick={() => setSortByPriority((v) => !v)}
+            >
+              Prioridade
+            </button>
           </div>
 
           {clients.length ? (
@@ -672,6 +733,7 @@ export default function ClientsPage({
                 const simsCount = simCountByClientId.get(client.id) ?? 0;
                 const hasPrice = Boolean(client.priceProfile?.financingAmountCents);
                 const hasFgts = (client.fgtsBalanceCents ?? 0) > 0;
+                const priority = priorityByClientId.get(client.id);
                 return (
                   <div key={client.id} className={`client-row-wrap ${form.id === client.id ? "selected" : ""}`}>
                     <button className="client-row" onClick={() => open(client)}>
@@ -682,6 +744,11 @@ export default function ClientsPage({
                         <strong>{client.name || "Sem nome"}</strong>
                         <small>{client.phone || "Telefone não informado"}</small>
                         <span className="client-row-tags">
+                          {priority && priority.score >= 60 && (
+                            <span className={`governance-pill tone-${priority.badgeTone}`} style={{ fontSize: 10, padding: "1px 6px" }}>
+                              {priority.reason}
+                            </span>
+                          )}
                           {hasPrice && <span className="client-tag tag-price">PRICE</span>}
                           {hasFgts && <span className="client-tag tag-fgts">FGTS</span>}
                           {simsCount > 0 && <span className="client-tag">{simsCount} sim.</span>}
@@ -693,16 +760,29 @@ export default function ClientsPage({
                       </span>
                     </button>
                     {normalizePhone(client.phone).length >= 8 && (
-                      <a
-                        href={whatsappHref(client.phone, client.name)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="icon-button client-wa-btn"
-                        title={`Abrir WhatsApp com ${client.name}`}
-                        aria-label={`Abrir WhatsApp com ${client.name}`}
-                      >
-                        <MessageSquare size={14} />
-                      </a>
+                      client.whatsappOptOut ? (
+                        <button
+                          type="button"
+                          className="icon-button client-wa-btn"
+                          disabled
+                          style={{ opacity: 0.45, cursor: "not-allowed" }}
+                          title={`${client.name} pediu para não receber contato (opt-out)`}
+                          aria-label={`WhatsApp bloqueado para ${client.name} (opt-out)`}
+                        >
+                          <MessageSquare size={14} />
+                        </button>
+                      ) : (
+                        <a
+                          href={whatsappHref(client.phone, client.name)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="icon-button client-wa-btn"
+                          title={`Abrir WhatsApp com ${client.name}`}
+                          aria-label={`Abrir WhatsApp com ${client.name}`}
+                        >
+                          <MessageSquare size={14} />
+                        </a>
+                      )
                     )}
                   </div>
                 );
@@ -736,7 +816,7 @@ export default function ClientsPage({
               <h2>{selected ? selected.name : "Novo perfil"}</h2>
             </div>
             <div className="form-actions">
-              {selected && normalizePhone(selected.phone).length >= 8 && (
+              {selected && normalizePhone(selected.phone).length >= 8 && !selected.whatsappOptOut && (
                 <a
                   href={whatsappHref(selected.phone, selected.name)}
                   target="_blank"
@@ -774,7 +854,14 @@ export default function ClientsPage({
                 <small>COMPATÍVEIS NO CATÁLOGO</small>
                 <strong>{profileMatches.length} opção(ões)</strong>
                 {onNavigate && profileMatches.length > 0 ? (
-                  <button type="button" className="text-button" onClick={() => onNavigate("recomendacoes")}>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      if (selected) onSelectClient?.(selected.id);
+                      onNavigate("recomendacoes");
+                    }}
+                  >
                     <Sparkles size={12} /> Ver recomendações
                   </button>
                 ) : (
@@ -835,6 +922,15 @@ export default function ClientsPage({
                 <span>WhatsApp / telefone</span>
                 <input type="tel" value={form.phone} onChange={(event) => update({ phone: event.target.value })} placeholder="(21) 99999-0000" />
               </label>
+              <label className="form-field span-2" style={{ flexDirection: "row", alignItems: "center", gap: 10, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.whatsappOptOut)}
+                  onChange={(event) => update({ whatsappOptOut: event.target.checked })}
+                  style={{ width: "auto" }}
+                />
+                <span>Cliente pediu para não receber contato (opt-out)</span>
+              </label>
               <label className="form-field">
                 <span>Idade do comprador mais velho</span>
                 <div className="unit-control">
@@ -871,6 +967,42 @@ export default function ClientsPage({
                   <option value="no">Não</option>
                 </select>
               </label>
+              <label className="form-field">
+                <span>Próximo retorno (follow-up)</span>
+                <div className="select-with-action">
+                  <input
+                    type="date"
+                    value={form.followUpDate ?? ""}
+                    onChange={(event) => update({ followUpDate: event.target.value || undefined })}
+                  />
+                  {form.followUpDate && (
+                    <button
+                      type="button"
+                      className="button button-quiet button-small"
+                      title="Exportar lembrete (.ics) para Google Calendar / Outlook"
+                      onClick={() => {
+                        downloadFollowUpIcs({
+                          title: `Follow-up SimulC · ${form.name || "Cliente"}`,
+                          description: `${form.notes ? `${form.notes} — ` : ""}Telefone: ${form.phone || "não informado"}`,
+                          dateIso: form.followUpDate!,
+                          uid: `client-${form.id}-${form.followUpDate}`,
+                        });
+                        onNotify?.({ kind: "success", text: "Lembrete (.ics) baixado para sua agenda." });
+                      }}
+                    >
+                      <CalendarDays size={14} /> Agenda
+                    </button>
+                  )}
+                </div>
+              </label>
+              <label className="form-field">
+                <span>Origem do lead</span>
+                <input
+                  value={form.leadSource ?? ""}
+                  onChange={(event) => update({ leadSource: event.target.value || undefined })}
+                  placeholder="Ex.: Indicação, Stand, Instagram, Roleta"
+                />
+              </label>
               <label className="form-field span-2">
                 <span>Observações / restrições informadas</span>
                 <textarea
@@ -880,6 +1012,150 @@ export default function ClientsPage({
                   placeholder="Ex.: cliente pediu cenário para maio/2029; anotar apenas fatos informados."
                 />
               </label>
+              <div className="form-field span-2">
+                <span>WhatsApp rápido por estágio</span>
+                {form.whatsappOptOut && (
+                  <div className="inline-status warning-status" style={{ marginBottom: 6 }}>
+                    Cliente marcado com opt-out de WhatsApp — envio desabilitado até nova autorização.
+                  </div>
+                )}
+                <div className="select-with-action" style={{ flexWrap: "wrap", gap: 8 }}>
+                  <select
+                    aria-label="Modelo de mensagem por estágio"
+                    value={waStage}
+                    onChange={(e) => setWaStage(e.target.value as WhatsappStageTemplateKey)}
+                    style={{ flex: "1 1 220px" }}
+                  >
+                    {STAGE_WHATSAPP_TEMPLATES.map((tpl) => (
+                      <option key={tpl.key} value={tpl.key}>
+                        {tpl.label} — {tpl.description}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="button button-quiet button-small"
+                    disabled={Boolean(form.whatsappOptOut)}
+                    title={
+                      form.whatsappOptOut
+                        ? "Cliente pediu para não receber contato (opt-out)"
+                        : "Abrir WhatsApp com rascunho da mensagem"
+                    }
+                    onClick={() => {
+                      const latestSim = clientSims[0];
+                      const unit = latestSim ? workspace.portfolio.find((u) => u.id === latestSim.propertyId) : undefined;
+                      const unitLabel = unit ? `${unit.project} (${unit.typology})` : undefined;
+                      const text = buildStageWhatsappMessage(waStage, form, workspace.brokerProfile, unitLabel);
+                      const href = formatWhatsappHref(form.phone, text);
+                      window.open(href, "_blank", "noopener,noreferrer");
+                      onNotify?.({
+                        kind: "info",
+                        text: "WhatsApp aberto com rascunho — registre o contato se o envio foi concluído",
+                      });
+                    }}
+                  >
+                    <MessageSquare size={14} /> Abrir WhatsApp
+                  </button>
+                </div>
+              </div>
+              <div className="form-field span-2">
+                <span>Linha do tempo de atendimento ({form.contactHistory?.length ?? 0})</span>
+                <div className="select-with-action" style={{ flexWrap: "wrap", gap: 8 }}>
+                  <select
+                    aria-label="Canal do atendimento"
+                    value={contactChannel}
+                    onChange={(e) => setContactChannel(e.target.value as typeof contactChannel)}
+                    style={{ maxWidth: 145 }}
+                  >
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="ligacao">Ligação</option>
+                    <option value="visita">Visita / Stand</option>
+                    <option value="simulacao">Simulação</option>
+                    <option value="outro">Outro</option>
+                  </select>
+                  <input
+                    value={contactSummary}
+                    onChange={(e) => setContactSummary(e.target.value)}
+                    placeholder="Registrar interação (ex.: Enviado fluxo 2Q Porto Maravilha)…"
+                    style={{ flex: "1 1 200px" }}
+                  />
+                  <button
+                    type="button"
+                    className="button button-quiet button-small"
+                    disabled={!contactSummary.trim()}
+                    onClick={() => {
+                      const now = new Date().toISOString();
+                      const entry = {
+                        id: createId("contact"),
+                        date: now,
+                        channel: contactChannel,
+                        summary: contactSummary.trim(),
+                      };
+                      const nextHistory = [entry, ...(form.contactHistory ?? [])].slice(0, 50);
+                      update({ contactHistory: nextHistory });
+                      if (selected) {
+                        setWorkspace((current) => ({
+                          ...current,
+                          clients: current.clients.map((c) =>
+                            c.id === selected.id ? { ...c, contactHistory: nextHistory, updatedAt: now } : c,
+                          ),
+                        }));
+                        onNotify?.({ kind: "success", text: "Interação registrada na linha do tempo." });
+                      }
+                      setContactSummary("");
+                    }}
+                  >
+                    Registrar
+                  </button>
+                </div>
+                {(form.contactHistory?.length ?? 0) > 0 && (
+                  <>
+                    <div className="contact-timeline-list" style={{ marginTop: 8 }}>
+                      {(showAllContacts ? form.contactHistory! : form.contactHistory!.slice(0, 8)).map((entry) => (
+                        <div key={entry.id} className="contact-timeline-row">
+                          <span className="governance-pill tone-neutral contact-channel-pill">
+                            {entry.channel}
+                          </span>
+                          <div className="contact-timeline-body">
+                            <strong>{entry.summary}</strong>
+                            <small>{new Date(entry.date).toLocaleString("pt-BR")}</small>
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-button danger-quiet"
+                            aria-label="Remover registro"
+                            title="Remover registro"
+                            onClick={() => {
+                              const nextHistory = (form.contactHistory ?? []).filter((e) => e.id !== entry.id);
+                              update({ contactHistory: nextHistory });
+                              if (selected) {
+                                setWorkspace((current) => ({
+                                  ...current,
+                                  clients: current.clients.map((c) =>
+                                    c.id === selected.id ? { ...c, contactHistory: nextHistory, updatedAt: new Date().toISOString() } : c,
+                                  ),
+                                }));
+                              }
+                            }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    {form.contactHistory!.length > 8 && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        style={{ marginTop: 6 }}
+                        onClick={() => setShowAllContacts((v) => !v)}
+                      >
+                        {showAllContacts ? "Mostrar menos" : `Ver todos os ${form.contactHistory!.length} registros`}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           )}
 
@@ -1037,6 +1313,7 @@ export default function ClientsPage({
                   )}
                 </div>
                 <div className="form-grid profile-price-grid">
+                  <div className="profile-price-group-label">Valores de referência</div>
                   <MoneyInput
                     label="Preço-base da simulação PRICE"
                     value={form.priceProfile?.priceReferenceCents ?? null}
@@ -1053,6 +1330,7 @@ export default function ClientsPage({
                     value={form.priceProfile?.gpmReportedFirstPriceInstallmentCents ?? form.priceProfile?.firstPriceInstallmentCents ?? null}
                     onChange={(value) => updatePriceProfile({ firstPriceInstallmentCents: value, gpmReportedFirstPriceInstallmentCents: value })}
                   />
+                  <div className="profile-price-group-label">Condições &amp; origem</div>
                   <label className="form-field">
                     <span>Prazo informado</span>
                     <div className="unit-control">
@@ -1145,7 +1423,11 @@ export default function ClientsPage({
                   </button>
                 </div>
                 {priceImportNotice && (
-                  <div className={`inline-status ${priceImportNotice.startsWith("Não") ? "error-status" : ""}`}>
+                  <div
+                    className={`inline-status ${
+                      /^(não|erro|arquivo|formato|o navegador)/i.test(priceImportNotice.trim()) ? "error-status" : ""
+                    }`}
+                  >
                     {priceImportNotice}
                   </div>
                 )}

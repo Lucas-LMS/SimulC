@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   Building2,
   CalendarDays,
@@ -7,9 +8,11 @@ import {
   Copy,
   MapPin,
   RotateCcw,
+  Ruler,
   Search,
   Sparkles,
   Star,
+  Tag,
   WalletCards,
 } from "lucide-react";
 import type { SimulationRecord, WorkspaceData } from "../lib/models";
@@ -22,9 +25,11 @@ import { evaluateUnitGovernance } from "../lib/catalogGovernance";
 import { CATALOG_REGIONS, classifyRegion, type CatalogRegion } from "../lib/catalogFilters";
 import { unitPricePerM2Cents } from "../lib/catalogGroups";
 import { makeNewSimulation } from "../lib/simulations";
+import "../styles/modules.css";
 
 interface Props {
   workspace: WorkspaceData;
+  activeClientId?: string;
   onLoadSimulation: (simulation: SimulationRecord) => void;
   onNavigate?: (page: PageKey) => void;
 }
@@ -53,17 +58,41 @@ const matchesPriceBand = (priceCents: number | null, band: PriceBand): boolean =
   return priceCents > 42000000;
 };
 
-export default function RecommendationsPage({ workspace, onLoadSimulation, onNavigate }: Props) {
+interface GroupAngleWinners {
+  bestMatchId: string | null;
+  lowestPriceId: string | null;
+  lowestActId: string | null;
+  earliestDeliveryId: string | null;
+  bestPricePerM2Id: string | null;
+}
+
+interface RecommendationAngleTag {
+  key: string;
+  label: string;
+  toneClass: string;
+  tooltip: string;
+  caption: string;
+  Icon: typeof Sparkles;
+}
+
+export default function RecommendationsPage({ workspace, activeClientId, onLoadSimulation, onNavigate }: Props) {
   const [expandedClients, setExpandedClients] = useState<Record<string, boolean>>({});
   const [collapsedClients, setCollapsedClients] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
-  const [clientFilter, setClientFilter] = useState("");
+  const [clientFilter, setClientFilter] = useState(activeClientId ?? "");
+
+  useEffect(() => {
+    if (activeClientId) {
+      setClientFilter(activeClientId);
+    }
+  }, [activeClientId]);
   const [regionFilter, setRegionFilter] = useState<CatalogRegion | "">("");
   const [priceBand, setPriceBand] = useState<PriceBand>("all");
   const [onlyCompatible, setOnlyCompatible] = useState(false);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [hideExpired, setHideExpired] = useState(false);
   const [favoritesByClient, setFavoritesByClient] = useState<Record<string, string[]>>(loadFavorites);
-  const [copyFeedback, setCopyFeedback] = useState("");
+  const [copyFeedback, setCopyFeedback] = useState<{ text: string; warn?: boolean } | null>(null);
 
   useEffect(() => {
     try {
@@ -97,11 +126,15 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
               client.preferences.deliveryYear !== null),
         );
         const hasFinance = Boolean(
-          client.priceProfile &&
-            (client.priceProfile.priceReferenceCents ||
-              client.priceProfile.financingAmountCents ||
-              client.priceProfile.gpmReportedFinancingAmountCents ||
-              client.priceProfile.firstPriceInstallmentCents),
+          (client.incomeFamilyCents ?? 0) > 0 ||
+            (client.incomeIndividualCents ?? 0) > 0 ||
+            (client.availableActCents ?? 0) > 0 ||
+            (client.fgtsBalanceCents ?? 0) > 0 ||
+            (client.priceProfile &&
+              (client.priceProfile.priceReferenceCents ||
+                client.priceProfile.financingAmountCents ||
+                client.priceProfile.gpmReportedFinancingAmountCents ||
+                client.priceProfile.firstPriceInstallmentCents)),
         );
         if (!hasPreferences && !hasFinance) return null;
         const options = activeResidentialUnits
@@ -130,7 +163,7 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                   : `1ª PRICE estimada ${formatBRL(monthly)} · acima da capacidade informada`;
             } else if (projection.financingAmountCents !== null) {
               financeScore = 65;
-              financeLabel = `Financiamento estimado ${formatBRL(projection.financingAmountCents)} · ${estimatedAct !== null ? `saldo inicial ${formatBRL(estimatedAct)}` : "ato não estimado"}`;
+              financeLabel = `Financiamento estimado ${formatBRL(projection.financingAmountCents)} · ${estimatedAct !== null ? `saldo inicial est. ${formatBRL(estimatedAct)}` : "ato não estimado"}`;
             } else if (price !== null && client.availableActCents !== null) {
               financeScore =
                 price <= client.availableActCents
@@ -162,7 +195,25 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
       .filter((group): group is NonNullable<typeof group> => group !== null && group.options.length > 0);
   }, [workspace.clients, workspace.portfolio]);
 
-  const hasFilters = Boolean(query.trim() || clientFilter || regionFilter || priceBand !== "all" || onlyCompatible || onlyFavorites);
+  const expiredUnitsCount = useMemo(() => {
+    const expiredIds = new Set<string>();
+    for (const group of groups) {
+      for (const option of group.options) {
+        if (option.governance.validity === "expired") expiredIds.add(option.unit.id);
+      }
+    }
+    return expiredIds.size;
+  }, [groups]);
+
+  const hasFilters = Boolean(
+    query.trim() ||
+      clientFilter ||
+      regionFilter ||
+      priceBand !== "all" ||
+      onlyCompatible ||
+      onlyFavorites ||
+      hideExpired,
+  );
   const clearFilters = () => {
     setQuery("");
     setClientFilter("");
@@ -170,10 +221,78 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
     setPriceBand("all");
     setOnlyCompatible(false);
     setOnlyFavorites(false);
+    setHideExpired(false);
   };
 
   const filteredGroups = useMemo(() => {
     const term = query.trim().toLocaleLowerCase("pt-BR");
+
+    const computeGroupWinners = (
+      options: (typeof groups)[number]["options"],
+    ): GroupAngleWinners => {
+      const nonExpired = options.filter((o) => o.governance.validity !== "expired");
+      const pool = nonExpired.length > 0 ? nonExpired : options;
+
+      const getDeliveryOrderValue = (option: (typeof options)[number]): number | null => {
+        if (option.governance.isDelivered) return 0;
+        const { unit } = option;
+        if (unit.deliveryYear) return unit.deliveryYear * 12 + (unit.deliveryMonth ?? 12);
+        const textYear = unit.deliveryText.match(/\b(20\d{2})\b/)?.[1];
+        return textYear ? Number(textYear) * 12 + 12 : null;
+      };
+
+      const maxBy = (
+        pick: (o: (typeof options)[number]) => number | null | undefined,
+        minCount = 1,
+      ): string | null => {
+        let validCount = 0;
+        let bestVal = -Infinity;
+        let bestId: string | null = null;
+        for (const item of pool) {
+          const v = pick(item);
+          if (v !== null && v !== undefined && Number.isFinite(v)) {
+            validCount += 1;
+            if (bestId === null || v > bestVal) {
+              bestVal = v;
+              bestId = item.unit.id;
+            }
+          }
+        }
+        return validCount >= minCount ? bestId : null;
+      };
+
+      const minBy = (
+        pick: (o: (typeof options)[number]) => number | null | undefined,
+        minCount = 2,
+      ): string | null => {
+        let validCount = 0;
+        let bestVal = Infinity;
+        let bestId: string | null = null;
+        for (const item of pool) {
+          const v = pick(item);
+          if (v !== null && v !== undefined && Number.isFinite(v)) {
+            validCount += 1;
+            if (bestId === null || v < bestVal) {
+              bestVal = v;
+              bestId = item.unit.id;
+            }
+          }
+        }
+        return validCount >= minCount ? bestId : null;
+      };
+
+      return {
+        bestMatchId: maxBy((o) => o.score, 1),
+        lowestPriceId: minBy((o) => (o.price !== null && o.price > 0 ? o.price : null), 2),
+        lowestActId: minBy((o) => (o.price !== null && o.price > 0 ? minimumActForPrice(o.price) : null), 2),
+        earliestDeliveryId: minBy((o) => getDeliveryOrderValue(o), 2),
+        bestPricePerM2Id: minBy(
+          (o) => (o.pricePerM2Cents !== null && o.pricePerM2Cents > 0 ? o.pricePerM2Cents : null),
+          2,
+        ),
+      };
+    };
+
     return groups
       .filter((group) => !clientFilter || group.client.id === clientFilter)
       .map((group) => {
@@ -184,15 +303,21 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
           if (!matchesPriceBand(item.price, priceBand)) return false;
           if (onlyCompatible && item.financeScore < 70) return false;
           if (onlyFavorites && !favSet.has(item.unit.id)) return false;
+          if (hideExpired && item.governance.validity === "expired") return false;
           if (!term || clientMatchesTerm) return true;
           return `${item.unit.project} ${item.unit.neighborhood} ${item.unit.region} ${item.unit.typology}`
             .toLocaleLowerCase("pt-BR")
             .includes(term);
         });
-        return matchingOptions.length ? { ...group, options: matchingOptions } : null;
+        if (!matchingOptions.length) return null;
+        return {
+          ...group,
+          options: matchingOptions,
+          winners: computeGroupWinners(matchingOptions),
+        };
       })
       .filter((group): group is NonNullable<typeof group> => group !== null);
-  }, [groups, query, clientFilter, regionFilter, priceBand, onlyCompatible, onlyFavorites, favoritesByClient]);
+  }, [groups, query, clientFilter, regionFilter, priceBand, onlyCompatible, onlyFavorites, hideExpired, favoritesByClient]);
 
   const count = filteredGroups.reduce((sum, group) => sum + group.options.length, 0);
 
@@ -218,6 +343,7 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
     client: WorkspaceData["clients"][number],
     items: (typeof groups)[number]["options"],
   ) => {
+    const expiredSelected = items.filter((item) => item.governance.validity === "expired").length;
     const greeting = client.name ? `Olá, ${client.name.split(" ")[0]}!` : "Olá!";
     const lines = [
       `${greeting} Separei ${items.length} opção(ões) alinhadas ao que conversamos:`,
@@ -227,7 +353,7 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
           item.unit.deliveryMonth && item.unit.deliveryYear
             ? `${String(item.unit.deliveryMonth).padStart(2, "0")}/${item.unit.deliveryYear}`
             : item.unit.deliveryText || "A confirmar";
-        return `${idx + 1}. *${item.unit.project}* — ${item.unit.typology} (${item.unit.neighborhood || classifyRegion(item.unit)})\n   • Ref.: ${formatBRL(item.price)}${item.price !== null ? ` · Ato mín. 2,5%: ${formatBRL(minimumActForPrice(item.price))}` : ""}\n   • Entrega: ${delivery}`;
+        return `${idx + 1}. *${item.unit.project}* — ${item.unit.typology} (${item.unit.neighborhood || classifyRegion(item.unit)})\n   • Ref.: ${formatBRL(item.price)}${item.price !== null ? ` · Ato mín. est. 2,5%: ${formatBRL(minimumActForPrice(item.price))}` : ""}\n   • Entrega: ${delivery}`;
       }),
       "",
       "Qual dessas você quer ver o fluxo completo de parcelas?",
@@ -239,10 +365,20 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
     }
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
-      setCopyFeedback(`Seleção de ${items.length} opção(ões) para ${client.name} copiada!`);
-      window.setTimeout(() => setCopyFeedback(""), 3500);
+      if (expiredSelected > 0) {
+        setCopyFeedback({
+          text: `Seleção de ${items.length} opção(ões) copiada! Atenção: ${expiredSelected} opção(ões) está(ão) com tabela vencida — confirme o espelho vigente antes de enviar.`,
+          warn: true,
+        });
+        window.setTimeout(() => setCopyFeedback(null), 6000);
+      } else {
+        setCopyFeedback({
+          text: `Seleção de ${items.length} opção(ões) para ${client.name} copiada!`,
+        });
+        window.setTimeout(() => setCopyFeedback(null), 3500);
+      }
     } catch {
-      setCopyFeedback("Não foi possível copiar automaticamente.");
+      setCopyFeedback({ text: "Não foi possível copiar automaticamente.", warn: true });
     }
   };
 
@@ -257,8 +393,8 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
             Opções para <em>retomar a conversa.</em>
           </h1>
           <p>
-            Catálogo ordenado pela combinação entre preferências e PRICE/GPM informado. Favorite opções para montar uma
-            seleção rápida para enviar no WhatsApp.
+            Catálogo ordenado pela combinação estimada entre preferências e PRICE/GPM informado. Favorite opções para
+            montar uma seleção rápida para enviar no WhatsApp.
           </p>
         </div>
         <div className="recommendations-hero-stat">
@@ -342,7 +478,7 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
               className={`catalog-filter-chip accent ${onlyCompatible ? "active" : ""}`}
               onClick={() => setOnlyCompatible((v) => !v)}
             >
-              Só compatível (≥70%)
+              Só compatível (≥70% est.)
             </button>
             <button
               type="button"
@@ -351,13 +487,22 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
             >
               <Star size={12} /> Só favoritas
             </button>
+            <button
+              type="button"
+              className={`catalog-filter-chip accent ${hideExpired ? "active" : ""}`}
+              onClick={() => setHideExpired((v) => !v)}
+              title="Ocultar unidades com validade de tabela expirada para evitar envio de preços desatualizados"
+            >
+              <AlertTriangle size={12} /> Ocultar tabelas vencidas
+              {expiredUnitsCount > 0 ? ` (${expiredUnitsCount})` : ""}
+            </button>
           </div>
         </section>
       )}
 
       {copyFeedback && (
-        <div className="import-message success">
-          <Sparkles size={14} /> {copyFeedback}
+        <div className={`import-message ${copyFeedback.warn ? "error" : "success"}`}>
+          {copyFeedback.warn ? <AlertTriangle size={14} /> : <Sparkles size={14} />} {copyFeedback.text}
         </div>
       )}
 
@@ -390,10 +535,11 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
         </section>
       ) : (
         <div className="recommendation-groups">
-          {filteredGroups.map(({ client, options, hasPreferences, hasFinance }) => {
+          {filteredGroups.map(({ client, options, winners, hasPreferences, hasFinance }) => {
             const isCollapsed = Boolean(collapsedClients[client.id]);
             const favIds = favoritesByClient[client.id] ?? [];
             const favItems = options.filter((o) => favIds.includes(o.unit.id));
+            const expiredInGroupCount = options.filter((o) => o.governance.validity === "expired").length;
             return (
               <section className="recommendation-group" key={client.id}>
                 <header className="recommendation-group-head">
@@ -411,6 +557,14 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                     </p>
                   </div>
                   <div className="recommendation-group-right">
+                    {expiredInGroupCount > 0 && (
+                      <span
+                        className="governance-pill tone-danger"
+                        title="Unidades com tabela vencida exigem conferência do espelho vigente antes do envio."
+                      >
+                        <AlertTriangle size={11} /> {expiredInGroupCount} com tabela vencida
+                      </span>
+                    )}
                     {favItems.length > 0 && (
                       <button
                         type="button"
@@ -450,12 +604,73 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                           governance,
                         } = item;
                         const isFav = favIds.includes(unit.id);
+                        const isExpired = governance.validity === "expired";
                         const delivery =
                           unit.deliveryMonth && unit.deliveryYear
                             ? `${String(unit.deliveryMonth).padStart(2, "0")}/${unit.deliveryYear}`
                             : unit.deliveryYear
                               ? `${unit.deliveryYear} · mês a confirmar`
-                              : "A confirmar";
+                              : governance.isDelivered
+                                ? "Pronto para morar"
+                                : "A confirmar";
+
+                        const angleTags: RecommendationAngleTag[] = [];
+                        if (winners.bestMatchId === unit.id) {
+                          angleTags.push({
+                            key: "best-match",
+                            label: "Melhor correspondência",
+                            toneClass: "tone-ok",
+                            tooltip:
+                              "Maior índice estimado combinado (preferências + capacidade informada). Estimativa indicativa, não garante aprovação.",
+                            caption: `Índice ${formatNumber(score, 0)}% est.`,
+                            Icon: Sparkles,
+                          });
+                        }
+                        if (winners.lowestPriceId === unit.id && price !== null) {
+                          angleTags.push({
+                            key: "lowest-price",
+                            label: "Menor preço",
+                            toneClass: "tone-promo",
+                            tooltip:
+                              "Menor preço referencial de tabela entre as opções elegíveis deste recorte (estimativa sujeita à disponibilidade).",
+                            caption: `Ref. ${formatBRL(price)}`,
+                            Icon: Tag,
+                          });
+                        }
+                        if (winners.lowestActId === unit.id && price !== null) {
+                          angleTags.push({
+                            key: "lowest-act",
+                            label: "Menor entrada / ato est.",
+                            toneClass: "tone-ok",
+                            tooltip:
+                              "Menor ato mínimo estimado (2,5% do preço referencial) no recorte. Condição final depende da mesa e aprovação bancária.",
+                            caption: `Ato mín. est. ${formatBRL(minimumActForPrice(price))}`,
+                            Icon: WalletCards,
+                          });
+                        }
+                        if (winners.earliestDeliveryId === unit.id) {
+                          angleTags.push({
+                            key: "earliest-delivery",
+                            label: "Entrega mais próxima",
+                            toneClass: "tone-neutral",
+                            tooltip:
+                              "Prazo de entrega mais próximo ou unidade pronta entre as opções elegíveis (confirmar cronograma no espelho).",
+                            caption: governance.isDelivered ? "Pronto para morar" : `Entrega ${delivery}`,
+                            Icon: CalendarDays,
+                          });
+                        }
+                        if (winners.bestPricePerM2Id === unit.id && pricePerM2Cents !== null) {
+                          angleTags.push({
+                            key: "best-m2",
+                            label: "Melhor R$/m² est.",
+                            toneClass: "tone-promo",
+                            tooltip:
+                              "Menor valor referencial estimado por m² entre as unidades com metragem informada neste recorte.",
+                            caption: `${formatBRL(pricePerM2Cents)}/m² est.`,
+                            Icon: Ruler,
+                          });
+                        }
+
                         return (
                           <article
                             className={`recommendation-option ${isFav ? "is-favorite" : ""} ${index < 3 ? "is-top-pick" : ""}`}
@@ -465,7 +680,7 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                               <span className="recommendation-rank">{String(index + 1).padStart(2, "0")}</span>
                               <span className="recommendation-score">
                                 {index === 0 ? "1ª Escolha · " : index === 1 ? "2ª Escolha · " : index === 2 ? "3ª Escolha · " : ""}
-                                Índice {formatNumber(score, 0)}%
+                                Índice est. {formatNumber(score, 0)}%
                               </span>
                               <span
                                 className={`recommendation-fit ${financeScore >= 70 ? "good" : financeScore < 40 ? "review" : "neutral"}`}
@@ -487,10 +702,34 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                                 <Star size={14} fill={isFav ? "currentColor" : "none"} />
                               </button>
                             </div>
+
+                            {angleTags.length > 0 && (
+                              <div className="recommendation-reasons">
+                                <strong>Destaques (estimativa no recorte)</strong>
+                                <div className="recommendation-criteria-chips">
+                                  {angleTags.map((tag) => {
+                                    const TagIcon = tag.Icon;
+                                    return (
+                                      <span
+                                        key={tag.key}
+                                        className={`governance-pill ${tag.toneClass}`}
+                                        title={tag.tooltip}
+                                      >
+                                        <TagIcon size={11} /> {tag.label}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                                <small style={{ display: "block", marginTop: 4, color: "var(--sc-text-muted)", fontSize: 11 }}>
+                                  {angleTags.map((t) => t.caption).join(" · ")} · Valores e índice estimativos.
+                                </small>
+                              </div>
+                            )}
+
                             <div className="recommendation-subscores">
                               <div className="recommendation-subscore">
                                 <div className="recommendation-subscore-head">
-                                  <span>Aderência de preferências</span>
+                                  <span>Aderência de preferências (est.)</span>
                                   <strong>{hasPreferences ? `${formatNumber(preferenceScore, 0)}%` : "Sem filtros"}</strong>
                                 </div>
                                 <div className="recommendation-score-track" aria-label={`Preferências ${preferenceScore}%`}>
@@ -536,21 +775,38 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                                   : ""}
                               </span>
                               {governance.needsAttention && (
-                                <span className={`governance-pill tone-${governance.validity === "expired" ? "danger" : "warning"}`}>
-                                  {governance.validity === "expired" || governance.validity === "expiring"
-                                    ? governance.validityLabel
-                                    : "Entrega a confirmar"}
+                                <span className={`governance-pill tone-${isExpired ? "danger" : "warning"}`}>
+                                  {isExpired && <AlertTriangle size={11} />}
+                                  {isExpired
+                                    ? `Tabela vencida · ${governance.validityLabel}`
+                                    : governance.validity === "expiring"
+                                      ? governance.validityLabel
+                                      : "Entrega a confirmar"}
                                 </span>
                               )}
                             </div>
+
+                            {isExpired && (
+                              <div className="reference-alert reference-alert-danger" role="alert">
+                                <AlertTriangle size={15} />
+                                <div>
+                                  <strong>Tabela vencida — confirmar preço vigente</strong>
+                                  <p>
+                                    {governance.validityLabel}. Não envie este valor ao cliente antes de validar a tabela
+                                    atualizada no espelho oficial.
+                                  </p>
+                                </div>
+                              </div>
+                            )}
+
                             <div className="recommendation-price">
                               <div>
                                 <small>PREÇO REFERENCIAL</small>
                                 <strong>{formatBRL(price)}</strong>
                                 {price !== null && (
                                   <span className="rec-price-sub">
-                                    Ato mín. {formatBRL(minimumActForPrice(price))}
-                                    {pricePerM2Cents !== null ? ` · ${formatBRL(pricePerM2Cents)}/m²` : ""}
+                                    Ato mín. est. {formatBRL(minimumActForPrice(price))}
+                                    {pricePerM2Cents !== null ? ` · ${formatBRL(pricePerM2Cents)}/m² est.` : ""}
                                   </span>
                                 )}
                               </div>
@@ -594,7 +850,7 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
                             <div className="recommendation-option-footer">
                               <small>
                                 {hasFinance
-                                  ? "PRICE/GPM aplicado ao preço referencial"
+                                  ? "PRICE/GPM aplicado ao preço referencial (est.)"
                                   : "Cadastre PRICE/GPM para melhorar a classificação"}
                               </small>
                               <button className="button button-primary button-small" onClick={() => openOption(client, item)}>
@@ -627,9 +883,10 @@ export default function RecommendationsPage({ workspace, onLoadSimulation, onNav
       <div className="recommendation-disclaimer">
         <Sparkles size={15} />
         <span>
-          A classificação cruza preferências com PRICE/GPM e capacidade registrados. Projeção de PRICE/financiamento é
-          proporcional ao preço-base quando disponível; limite de renda de 30% é apenas referência quando não há
-          capacidade mensal declarada. Não é análise bancária, confirmação de disponibilidade nem aprovação.
+          Os destaques, índices de correspondência, valores de ato mínimo, R$/m² e projeções de financiamento/parcela
+          são <strong>estimativas indicativas</strong> baseadas nas preferências e dados informados no perfil (limite de
+          30% da renda é apenas referência quando não há capacidade declarada). Não constituem análise bancária,
+          aprovação de crédito, reserva ou confirmação de disponibilidade/tabela vigente.
         </span>
       </div>
     </div>

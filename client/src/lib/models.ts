@@ -1,5 +1,12 @@
 import type { PortfolioUnit } from "../data/portfolio";
 
+export interface ClientContactEntry {
+  id: string;
+  date: string;
+  channel: "whatsapp" | "ligacao" | "visita" | "simulacao" | "outro";
+  summary: string;
+}
+
 export interface ClientProfile {
   id: string;
   name: string;
@@ -24,6 +31,10 @@ export interface ClientProfile {
   };
   notes: string;
   updatedAt: string;
+  followUpDate?: string;
+  leadSource?: string;
+  whatsappOptOut?: boolean;
+  contactHistory?: ClientContactEntry[];
   priceProfile?: ClientPriceProfile;
 }
 
@@ -61,12 +72,22 @@ export interface AnnualPayment extends PaymentDate {
 
 export type SimulationStatus = "rascunho" | "enviada" | "negociacao" | "pasta" | "fechada" | "perdida";
 
+export type BankConditionStatus =
+  | "pending"
+  | "proportional_estimate"
+  | "gpm_transcribed"
+  | "manual_override"
+  | "bank_confirmed";
+
 export interface SimulationRecord {
   id: string;
   createdAt: string;
   updatedAt: string;
   status?: SimulationStatus;
   nextStep?: string;
+  followUpDate?: string;
+  lossReason?: string;
+  bankConditionStatus?: BankConditionStatus;
   clientId: string;
   propertyId: string;
   comparisonGroupId?: string | null;
@@ -187,6 +208,223 @@ export interface BrokerProfile {
   creci?: string;
 }
 
+export type DossierSourceKind =
+  | "book_pdf"
+  | "commercial_table"
+  | "catalog"
+  | "web_reference"
+  | "manual_estimate"
+  | "pending";
+
+export type DossierValidationStatus = "confirmed" | "extracted" | "divergent" | "pending";
+
+export interface DossierFieldAlternative<T = string> {
+  value: T;
+  sourceKind: DossierSourceKind;
+  sourceName: string;
+  sourceUrl?: string;
+  page?: number;
+  referenceDate?: string;
+}
+
+export interface DossierFieldTrace<T = string> {
+  value: T | null;
+  sourceKind: DossierSourceKind;
+  sourceName: string;
+  sourceUrl?: string;
+  page?: number;
+  referenceDate?: string;
+  confidence: "alta" | "media" | "baixa";
+  status: DossierValidationStatus;
+  alternatives?: Array<DossierFieldAlternative<T>>;
+}
+
+export interface DossierTypologyItem {
+  label: string;
+  areaM2?: string;
+  bedrooms?: string;
+  parking?: string;
+  priceFromCents?: number | null;
+  sourceName: string;
+  sourceKind: DossierSourceKind;
+  page?: number;
+}
+
+export interface DossierFeatureItem {
+  label: string;
+  sourceName: string;
+  sourceKind: DossierSourceKind;
+  page?: number;
+}
+
+export interface DossierPoiItem {
+  name: string;
+  category: "transporte" | "acesso" | "cultura" | "servico" | "outro";
+  sourceName: string;
+  sourceUrl?: string;
+  consultedAt: string;
+}
+
+export interface DossierExternalRef {
+  title: string;
+  url: string;
+  sourceType: "cury_oficial" | "fonte_publica" | "outra_comercial";
+  consultedAt: string;
+  summary: string;
+}
+
+export type DossierDocumentType =
+  | "book"
+  | "masterplan"
+  | "planta_unidade"
+  | "planta_area_comum"
+  | "ficha_tecnica"
+  | "tabela_comercial"
+  | "implantacao"
+  | "institucional";
+
+export interface DossierProcessedDocMeta {
+  id: string;
+  name: string;
+  docType: DossierDocumentType;
+  contentHash: string;
+  processedAt: string;
+  documentDate?: string;
+  pageCount: number;
+  ocrUsed: boolean;
+  extractedItemCount: number;
+}
+
+export interface DossierMasterplanBlock {
+  name: string;
+  floors?: string;
+  page: number;
+  sourceName: string;
+}
+
+export interface DossierMasterplanAccess {
+  label: string;
+  kind: "pedestres" | "veiculos" | "portaria" | "misto";
+  page: number;
+  sourceName: string;
+}
+
+export interface DossierMasterplanZone {
+  label: string;
+  category: "piscina" | "quadra" | "playground" | "churrasqueira" | "verde" | "convivencia" | "pet" | "lazer";
+  page: number;
+  sourceName: string;
+}
+
+export type DossierExtractionMethod = "pdf_text" | "ocr_tesseract" | "visual_segmentation" | "manual";
+
+export type DossierReviewState = "automatico" | "hipotese" | "revisado" | "confirmado" | "rejeitado";
+
+export type DossierSpatialCategory =
+  | "torre"
+  | "lazer"
+  | "verde"
+  | "piscina"
+  | "acesso"
+  | "estacionamento"
+  | "comercio"
+  | "nao_identificado";
+
+export interface NormalizedBBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface DossierSpatialElement {
+  id: string;
+  category: DossierSpatialCategory;
+  label: string;
+  bbox?: NormalizedBBox;
+  page: number;
+  sourceName: string;
+  docType: DossierDocumentType;
+  extractionMethod: DossierExtractionMethod;
+  confidence: "alta" | "media" | "baixa";
+  reviewState: DossierReviewState;
+  linkedText?: string;
+  note?: string;
+}
+
+export interface DossierFloorPlanRoom {
+  name: string;
+  kind: "quarto" | "suite" | "banheiro" | "varanda" | "cozinha" | "servico" | "sala" | "vaga" | "outro";
+  dimensionsText?: string;
+  certainty: "documental" | "automatico" | "provavel";
+}
+
+export interface DossierFloorPlanAnalysis {
+  id: string;
+  sourceName: string;
+  sourceDate?: string;
+  docType: "planta_unidade" | "planta_area_comum";
+  page: number;
+  ocrUsed: boolean;
+  typologyLabel?: string;
+  statedAreaM2?: number;
+  bedrooms?: number;
+  suites?: number;
+  bathrooms?: number;
+  hasBalcony?: boolean;
+  hasKitchenOrService?: boolean;
+  parkingSpots?: number;
+  dimensionsFound: string[];
+  rooms: DossierFloorPlanRoom[];
+  reviewState: DossierReviewState;
+  extractionMethod: DossierExtractionMethod;
+  note?: string;
+}
+
+export interface DossierMasterplanAnalysis {
+  sourceName: string;
+  sourceDate?: string;
+  isConceptual?: boolean;
+  previewStorageKey?: string;
+  pageCount: number;
+  ocrUsed: boolean;
+  blocks: DossierMasterplanBlock[];
+  accessPoints: DossierMasterplanAccess[];
+  leisureZones: DossierMasterplanZone[];
+  parkingAndMobility: Array<{ label: string; page: number; sourceName: string }>;
+  commercialAreas: Array<{ label: string; page: number; sourceName: string }>;
+  sectorsOrPhases: Array<{ label: string; page: number; sourceName: string }>;
+  unidentifiedNotes: string[];
+  spatialElements?: DossierSpatialElement[];
+}
+
+export interface ProjectDossier {
+  projectKey: string;
+  projectName: string;
+  updatedAt: string;
+  processedMaterialIds: string[];
+  processedDocumentIds: string[];
+  processedDocsMeta?: DossierProcessedDocMeta[];
+  masterplan?: DossierMasterplanAnalysis;
+  floorPlans?: DossierFloorPlanAnalysis[];
+  address: DossierFieldTrace<string>;
+  neighborhood: DossierFieldTrace<string>;
+  region: DossierFieldTrace<string>;
+  totalUnits: DossierFieldTrace<string>;
+  blocksAndFloors: DossierFieldTrace<string>;
+  elevators: DossierFieldTrace<string>;
+  commercialStores: DossierFieldTrace<string>;
+  landArea: DossierFieldTrace<string>;
+  deliveryForecast: DossierFieldTrace<string>;
+  typologies: DossierTypologyItem[];
+  amenities: DossierFeatureItem[];
+  differentials: DossierFeatureItem[];
+  pointsOfInterest: DossierPoiItem[];
+  accessRoutes: DossierPoiItem[];
+  externalReferences: DossierExternalRef[];
+  notes: string;
+}
+
 export interface WorkspaceData {
   clients: ClientProfile[];
   portfolio: PortfolioUnit[];
@@ -197,4 +435,5 @@ export interface WorkspaceData {
   driveLinks?: PrivateDriveLinks;
   stands?: BrokerStandItem[];
   faq?: BrokerFaqItem[];
+  dossiers?: Record<string, ProjectDossier>;
 }

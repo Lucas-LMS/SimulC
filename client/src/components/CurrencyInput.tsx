@@ -16,6 +16,13 @@ export default function CurrencyInput({ value, onChange, onBlur, onFocus, ...pro
     if (!focused.current) setText(formatMoneyInput(value));
   }, [value]);
 
+  const clampMin = (parsed: number | null): number | null => {
+    if (parsed === null) return null;
+    const minNum = props.min !== undefined ? Number(props.min) : NaN;
+    if (Number.isFinite(minNum) && parsed < minNum) return minNum;
+    return parsed;
+  };
+
   return (
     <input
       {...props}
@@ -30,10 +37,10 @@ export default function CurrencyInput({ value, onChange, onBlur, onFocus, ...pro
       onChange={(event) => {
         const raw = event.currentTarget.value;
         setText(raw);
-        onChange(parseMoneyInput(raw));
+        onChange(clampMin(parseMoneyInput(raw)));
       }}
       onBlur={(event) => {
-        const parsed = parseMoneyInput(event.currentTarget.value);
+        const parsed = clampMin(parseMoneyInput(event.currentTarget.value));
         focused.current = false;
         onChange(parsed);
         setText(formatMoneyInput(parsed));

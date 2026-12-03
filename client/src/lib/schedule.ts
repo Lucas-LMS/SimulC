@@ -10,10 +10,18 @@ export const currentPaymentDate = (): PaymentDate => {
 
 export const monthIndex = ({ year, month }: PaymentDate): number => year * 12 + month - 1;
 
-export const dateFromIndex = (index: number): PaymentDate => ({
-  year: Math.floor(index / 12),
-  month: (index % 12) + 1,
-});
+export const dateFromIndex = (index: number): PaymentDate => {
+  const safeIndex = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : 0;
+  return {
+    year: Math.floor(safeIndex / 12),
+    month: (safeIndex % 12) + 1,
+  };
+};
+
+export const makeAnnualPaymentId = (year: number, month: number, index?: number): string =>
+  index !== undefined
+    ? `ann-${year}-${index}`
+    : `annual-${year}-${String(month).padStart(2, "0")}`;
 
 export const monthKey = ({ year, month }: PaymentDate): string =>
   `${year}-${String(month).padStart(2, "0")}`;
@@ -30,7 +38,11 @@ export const compareDates = (a: PaymentDate, b: PaymentDate): number =>
   monthIndex(a) - monthIndex(b);
 
 export const monthLabel = ({ year, month }: PaymentDate, short = false): string => {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || year < 1 || month < 1 || month > 12) {
+    return "—";
+  }
   const date = new Date(year, month - 1, 1);
+  if (!Number.isFinite(date.getTime())) return "—";
   const name = (short ? shortMonthFormatter : longMonthFormatter).format(date);
   return `${name.replace(/\.$/, "")}/${year}`;
 };
@@ -88,11 +100,13 @@ export const isShortOrImmediateDelivery = (
   referenceDate: PaymentDate = currentPaymentDate(),
 ): boolean => {
   if (delivery) return compareDates(delivery, referenceDate) <= 3;
-  return /pronto|imediata/i.test(readyText);
+  return /pront[oa]|imediat[oa]/i.test(readyText);
 };
 
-export const listMonthlyDates = (actDate: PaymentDate, count: number): PaymentDate[] =>
-  Array.from({ length: Math.max(0, count) }, (_, index) => dateFromIndex(monthIndex(actDate) + index + 1));
+export const listMonthlyDates = (actDate: PaymentDate, count: number): PaymentDate[] => {
+  const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  return Array.from({ length: safeCount }, (_, index) => dateFromIndex(monthIndex(actDate) + index + 1));
+};
 
 export const daysInMonth = (year: number, month: number): number =>
   new Date(year, month, 0).getDate();

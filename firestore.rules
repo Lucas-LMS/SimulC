@@ -1,18 +1,139 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: /users/{userId}/workspaces
+// Document ID: main (enforced via workspaceId == "main")
+// Fields:
+//   - workspace: map (required) - WorkspaceData object serialized by client/src/lib/firebase.ts
+//       * clients: list (required, <= 5000 items) - ClientProfile[]
+//       * portfolio: list (required, <= 5000 items) - PortfolioUnit[]
+//       * simulations: list (required, <= 5000 items) - SimulationRecord[]
+//       * documents: list (required, <= 2000 items) - ImportedDocument[]
+//       * brokerProfile: map (optional, <= 10 keys) - BrokerProfile
+//       * materials: list (optional, <= 2000 items) - PrivateMaterialItem[]
+//       * driveLinks: map (optional, <= 10 keys) - PrivateDriveLinks
+//       * stands: list (optional, <= 1000 items) - BrokerStandItem[]
+//       * faq: list (optional, <= 1000 items) - BrokerFaqItem[]
+//       * dossiers: map (optional, <= 500 keys) - ClientDossier map
+//   - updatedAt: string (required, 1..64 chars) - ISO 8601 timestamp string from new Date().toISOString()
+//
+// Notes:
+//   - Ownership is enforced strictly via path {userId} matching request.auth.uid.
+//   - Deletions are disabled (only read, create, and update are permitted on "main").
+//   - All other collections and subcollections are denied by default.
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{userId}/workspaces/{workspaceId} {
-      allow read: if request.auth != null
-        && request.auth.uid == userId
-        && workspaceId == "main";
-      allow write: if request.auth != null
-        && request.auth.uid == userId
-        && workspaceId == "main"
-        && request.resource.data.keys().hasOnly(["workspace", "updatedAt"])
-        && request.resource.data.workspace is map
-        && request.resource.data.updatedAt is string;
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
     }
 
+    // Check if user owns the resource (for user-owned document paths)
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate required fields exist on the document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate string length on a document field
+    function validStringLength(field, minLen, maxLen) {
+      return field in request.resource.data
+        && request.resource.data[field] is string
+        && request.resource.data[field].size() >= minLen
+        && request.resource.data[field].size() <= maxLen;
+    }
+
+    // Validate that a value is a list within size limits
+    function isValidList(items, maxSize) {
+      return items is list && items.size() <= maxSize;
+    }
+
+    // Validate that a value is a map within key-count limits
+    function isValidBoundedMap(mapData, maxKeys) {
+      return mapData is map && mapData.size() <= maxKeys;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Validate WorkspaceData map structure and collection bounds
+    function isValidWorkspaceMap(ws) {
+      return ws is map
+        && ws.keys().hasAll([
+          "clients",
+          "portfolio",
+          "simulations",
+          "documents"
+        ])
+        && ws.keys().hasOnly([
+          "clients",
+          "portfolio",
+          "simulations",
+          "documents",
+          "brokerProfile",
+          "materials",
+          "driveLinks",
+          "stands",
+          "faq",
+          "dossiers"
+        ])
+        && isValidList(ws.clients, 5000)
+        && isValidList(ws.portfolio, 5000)
+        && isValidList(ws.simulations, 5000)
+        && isValidList(ws.documents, 2000)
+        && (!("brokerProfile" in ws) || isValidBoundedMap(ws.brokerProfile, 10))
+        && (!("materials" in ws) || isValidList(ws.materials, 2000))
+        && (!("driveLinks" in ws) || isValidBoundedMap(ws.driveLinks, 10))
+        && (!("stands" in ws) || isValidList(ws.stands, 1000))
+        && (!("faq" in ws) || isValidList(ws.faq, 1000))
+        && (!("dossiers" in ws) || isValidBoundedMap(ws.dossiers, 500));
+    }
+
+    // Validate top-level /users/{userId}/workspaces/main document schema
+    function isValidWorkspaceDoc(data) {
+      return hasRequiredFields(["workspace", "updatedAt"])
+        && hasOnlyAllowedFields(["workspace", "updatedAt"])
+        && data.workspace is map
+        && isValidWorkspaceMap(data.workspace)
+        && validStringLength("updatedAt", 1, 64);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId}/workspaces/{workspaceId} {
+      allow read: if isOwner(userId)
+        && workspaceId == "main";
+
+      allow create, update: if isOwner(userId)
+        && workspaceId == "main"
+        && isValidWorkspaceDoc(request.resource.data);
+    }
+
+    // Default deny all other reads and writes
     match /{document=**} {
       allow read, write: if false;
     }

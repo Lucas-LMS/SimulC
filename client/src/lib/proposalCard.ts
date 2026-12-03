@@ -1,5 +1,5 @@
 import type { BrokerProfile, ClientProfile, PaymentDate } from "./models";
-import type { FullCalculation } from "./calculator";
+import type { FlowScenario, FullCalculation } from "./calculator";
 import type { PortfolioUnit } from "../data/portfolio";
 import { formatBRL, formatNumber } from "./money";
 import { monthLabelCapitalized } from "./schedule";
@@ -165,7 +165,7 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
     ctx.font = "800 22px Manrope, system-ui, sans-serif";
     ctx.fillText(title, 98, y + 44);
 
-    let rowY = y + 86;
+    let rowY = y + 80;
     rows.forEach((row) => {
       ctx.fillStyle = "#30423d";
       ctx.font = "600 23px 'DM Sans', system-ui, sans-serif";
@@ -179,70 +179,118 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
       if (row.sub) {
         ctx.fillStyle = "#55625c";
         ctx.font = "500 18px 'DM Sans', system-ui, sans-serif";
-        ctx.fillText(truncateText(ctx, row.sub, width - 220), 98, rowY + 26);
-        rowY += 66;
+        ctx.fillText(truncateText(ctx, row.sub, width - 220), 98, rowY + 25);
+        rowY += 62;
       } else {
-        rowY += 46;
+        rowY += 44;
       }
     });
 
-    y += boxHeight + 24;
+    y += boxHeight + 18;
+  };
+
+  const effectiveMonthly = (scenario: FlowScenario): number | null =>
+    scenario.monthlyCount === 1
+      ? (scenario.finalMonthlyCents ?? scenario.regularMonthlyCents)
+      : scenario.regularMonthlyCents;
+
+  const buildAnnualRow = (annualPayments: FlowScenario["annualPayments"]) => {
+    if (!annualPayments.length) return null;
+    const annualDetail = annualPayments
+      .map((p) => `${p.year}: ${formatBRL(p.amountCents)}`)
+      .join("  ·  ");
+    const annualSum = annualPayments.reduce((s, p) => s + (p.amountCents ?? 0), 0);
+    return {
+      label: `${annualPayments.length} intermediária(s) anual(is)`,
+      value: formatBRL(annualSum),
+      sub: annualDetail,
+    };
   };
 
   // Opção A — Financiamento Caixa
   if (data.mode !== "direta" && data.calculation.robust?.canCalculate) {
     const r = data.calculation.robust;
+    const finalNoteA =
+      r.monthlyCount &&
+      r.monthlyCount > 1 &&
+      r.finalMonthlyCents !== null &&
+      r.finalMonthlyCents !== r.regularMonthlyCents
+        ? `última ${formatBRL(r.finalMonthlyCents)}`
+        : null;
     const rows: Array<{ label: string; value: string; sub?: string }> = [
       {
         label: "Ato (sinal)",
         value: formatBRL(r.actCents),
         sub: r.actPercent !== null ? `${formatNumber(r.actPercent, 1)}% do preço total` : undefined,
       },
-      {
-        label: `${r.monthlyCount ?? 0} mensais até as chaves`,
-        value: formatBRL(r.regularMonthlyCents),
-        sub:
-          r.monthlyIncomePercent !== null
-            ? `${formatNumber(r.monthlyIncomePercent, 1)}% da renda familiar`
-            : "Fluxo direto com a Cury até as chaves",
-      },
+      r.monthlyCount === 0
+        ? {
+            label: "Mensais até as chaves",
+            value: "Sem mensais até as chaves",
+            sub: "Fluxo composto por ato e eventuais anuais",
+          }
+        : {
+            label: r.monthlyCount === 1 ? "1 mensal até as chaves" : `${r.monthlyCount ?? 0} mensais até as chaves`,
+            value: formatBRL(effectiveMonthly(r)),
+            sub: [
+              finalNoteA,
+              r.monthlyIncomePercent !== null
+                ? `${formatNumber(r.monthlyIncomePercent, 1)}% da renda familiar`
+                : "Fluxo direto com a Cury até as chaves",
+            ]
+              .filter(Boolean)
+              .join("  ·  "),
+          },
     ];
-    if (r.annualPayments.length) {
-      const annualDetail = r.annualPayments
-        .map((p) => `${p.year}: ${formatBRL(p.amountCents)}`)
-        .join("  ·  ");
-      const annualSum = r.annualPayments.reduce((s, p) => s + (p.amountCents ?? 0), 0);
-      rows.push({
-        label: `${r.annualPayments.length} intermediária(s) anual(is)`,
-        value: formatBRL(annualSum),
-        sub: annualDetail,
-      });
-    }
-    const boxH = 74 + rows.length * 66;
+    const annualRow = buildAnnualRow(r.annualPayments);
+    if (annualRow) rows.push(annualRow);
+    const boxH = 68 + rows.length * 62;
     drawFlowBox("OPÇÃO A · FINANCIAMENTO CAIXA (ATO ROBUSTO)", "#286966", rows, boxH);
   }
 
   // Opção B — Tabela Direta
   if (data.mode !== "caixa" && data.calculation.directVisible && data.calculation.directRobust) {
     const d = data.calculation.directRobust;
+    const preSub = `Pré-chaves (${formatNumber(data.calculation.directPrePercent, 1)}%): ${formatBRL(data.calculation.directPreCents)}`;
+    const finalNoteB =
+      d.monthlyCount &&
+      d.monthlyCount > 1 &&
+      d.finalMonthlyCents !== null &&
+      d.finalMonthlyCents !== d.regularMonthlyCents
+        ? `última mensal ${formatBRL(d.finalMonthlyCents)}`
+        : null;
     const rows: Array<{ label: string; value: string; sub?: string }> = [
-      {
-        label: `Ato + ${d.monthlyCount ?? 0} mensais pré-chaves`,
-        value: `${formatBRL(d.actCents)} + ${formatBRL(d.regularMonthlyCents)}/mês`,
-        sub: `Pré-chaves (${formatNumber(data.calculation.directPrePercent, 1)}%): ${formatBRL(data.calculation.directPreCents)}`,
-      },
-      {
-        label: `Saldo pós-chaves (${formatNumber(data.calculation.directPostPercent, 1)}%)`,
-        value: formatBRL(data.calculation.directPostCents),
-        sub: "Direto com a Cury · prazo/condição conforme tabela vigente",
-      },
+      d.monthlyCount === 0
+        ? {
+            label: "Ato (sem mensais até as chaves)",
+            value: formatBRL(d.actCents),
+            sub: preSub,
+          }
+        : {
+            label: d.monthlyCount === 1 ? "Ato + 1 mensal pré-chaves" : `Ato + ${d.monthlyCount ?? 0} mensais pré-chaves`,
+            value:
+              d.monthlyCount === 1
+                ? `${formatBRL(d.actCents)} + ${formatBRL(effectiveMonthly(d))}`
+                : `${formatBRL(d.actCents)} + ${formatBRL(effectiveMonthly(d))}/mês`,
+            sub: [finalNoteB, preSub].filter(Boolean).join("  ·  "),
+          },
     ];
-    const boxH = 74 + rows.length * 66;
+    const annualRow = buildAnnualRow(d.annualPayments);
+    if (annualRow) rows.push(annualRow);
+    rows.push({
+      label: `Saldo pós-chaves (${formatNumber(data.calculation.directPostPercent, 1)}%)`,
+      value: formatBRL(data.calculation.directPostCents),
+      sub: "Direto com a Cury · prazo/condição conforme tabela vigente",
+    });
+    const boxH = 68 + rows.length * 62;
     drawFlowBox("OPÇÃO B · TABELA DIRETA CURY", "#b8783e", rows, boxH);
   }
 
+  // Rodapé com assinatura do corretor + compliance
+  const footerY = height - 168;
+
   // Nota opcional de documentação
-  if (data.documentationTotalCents && data.documentationTotalCents > 0 && y < 1090) {
+  if (data.documentationTotalCents && data.documentationTotalCents > 0 && y + 72 <= footerY - 12) {
     drawRoundedRect(ctx, 64, y, width - 128, 72, 14);
     ctx.fillStyle = "#f9f3e7";
     ctx.fill();
@@ -258,8 +306,6 @@ export const renderProposalCardBlob = async (data: ProposalCardData): Promise<Bl
     );
   }
 
-  // Rodapé com assinatura do corretor + compliance
-  const footerY = height - 168;
   ctx.fillStyle = "#173837";
   ctx.fillRect(0, footerY, width, 168);
 

@@ -35,11 +35,16 @@ export const formatNumber = (value: number | null | undefined, digits = 1): stri
 
 /** Parse BRL text such as "1.234,56", "1234,56", "1234.56" or "1234" to integer cents. */
 export const parseMoneyInput = (value: string): number | null => {
+  if (typeof value !== "string") return null;
   let normalized = value.trim().replace(/\s/g, "").replace(/R\$/gi, "").replace(/[^\d,.-]/g, "");
   if (!normalized || normalized === "-" || normalized === "," || normalized === ".") return null;
 
   const negative = normalized.startsWith("-");
-  normalized = normalized.replace(/-/g, "");
+  if (negative) normalized = normalized.slice(1);
+  // Reject any internal or repeated hyphens (e.g. ranges like "100 - 200" or "--500").
+  if (normalized.includes("-")) return null;
+  if (!normalized || !/\d/.test(normalized)) return null;
+
   const comma = normalized.lastIndexOf(",");
   const dot = normalized.lastIndexOf(".");
 
@@ -57,13 +62,27 @@ export const parseMoneyInput = (value: string): number | null => {
     }
   } else if (dot >= 0) {
     const parts = normalized.split(".");
-    const isThousandsSeparator = parts.length === 2 && parts[0].length >= 1 && parts[1].length === 3;
-    normalized = parts.length > 2 || isThousandsSeparator ? normalized.replace(/\./g, "") : normalized;
+    if (parts.length > 2) {
+      const last = parts[parts.length - 1];
+      const hasDotCents =
+        last.length >= 1 &&
+        last.length <= 2 &&
+        parts.slice(1, -1).every((part) => part.length === 3);
+      normalized = hasDotCents
+        ? `${parts.slice(0, -1).join("")}.${last}`
+        : normalized.replace(/\./g, "");
+    } else {
+      const isThousandsSeparator = parts[0].length >= 1 && parts[1].length === 3;
+      normalized = isThousandsSeparator ? normalized.replace(/\./g, "") : normalized;
+    }
   }
 
+  if (!normalized || !/\d/.test(normalized)) return null;
   const parsed = Number(`${negative ? "-" : ""}${normalized}`);
-  if (!Number.isFinite(parsed)) return null;
-  return roundCents(parsed * 100);
+  if (Number.isNaN(parsed) || !Number.isFinite(parsed)) return null;
+  const cents = parsed * 100;
+  if (Number.isNaN(cents) || !Number.isFinite(cents)) return null;
+  return roundCents(cents);
 };
 
 export const formatMoneyInput = (cents: number | null | undefined): string =>
@@ -82,8 +101,9 @@ export const percentOf = (partCents: number, wholeCents: number): number | null 
 
 export const roundCents = (value: number): number => {
   if (!Number.isFinite(value)) return 0;
-  return Math.round(value + Math.sign(value) * 1e-9);
+  const result = Math.round(value + Math.sign(value) * 1e-9);
+  return result === 0 ? 0 : result;
 };
 
 export const clamp = (value: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, value));
+  Number.isNaN(value) ? min : Math.min(max, Math.max(min, value));

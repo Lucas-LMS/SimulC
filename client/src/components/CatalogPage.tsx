@@ -63,6 +63,7 @@ import {
 import CurrencyInput from "./CurrencyInput";
 import ProjectVisualBanner from "./ProjectVisualBanner";
 import CatalogMapView from "./CatalogMapView";
+import "../styles/catalog.css";
 
 const LEGACY_REGIONS: PortfolioUnit["region"][] = ["Zona Norte", "Niterói", "Porto/Centro", "Sudoeste/Oeste"];
 const MONTH_NAMES = Array.from({ length: 12 }, (_, i) =>
@@ -163,6 +164,7 @@ interface Props {
   projectCovers?: Record<string, string>;
   onSimulate: (propertyId: string) => void;
   onOpenMaterial?: (item: PrivateMaterialItem) => void;
+  onOpenDossier?: (projectName: string) => void;
   onNavigate?: (page: PageKey) => void;
   onNotify?: (toast: AppToast) => void;
 }
@@ -173,6 +175,7 @@ export default function CatalogPage({
   projectCovers,
   onSimulate,
   onOpenMaterial,
+  onOpenDossier,
   onNavigate,
   onNotify,
 }: Props) {
@@ -456,7 +459,7 @@ export default function CatalogPage({
       ) {
         return;
       }
-      const nextVersion = { ...unit, id: newVersionId, active: true, versionGroupId };
+      const nextVersion = { ...unit, id: newVersionId, active: true, versionGroupId, replacedById: undefined };
       setWorkspace((current) => ({
         ...current,
         portfolio: [
@@ -509,7 +512,7 @@ export default function CatalogPage({
     setWorkspace((current) => ({
       ...current,
       portfolio: current.portfolio.map((item) => {
-        if (item.id === unit.id) return { ...item, active: activating };
+        if (item.id === unit.id) return { ...item, active: activating, ...(activating ? { replacedById: undefined } : {}) };
         if (
           activating &&
           unit.versionGroupId &&
@@ -965,6 +968,24 @@ export default function CatalogPage({
                           </div>
                         </div>
 
+                        {(() => {
+                          const savedDossier = workspace.dossiers?.[normalizeCatalogKey(group.project)];
+                          if (!savedDossier) return null;
+                          const amenCount = savedDossier.amenities.length;
+                          const blockCount = savedDossier.masterplan?.blocks.length ?? 0;
+                          if (!amenCount && !blockCount) return null;
+                          return (
+                            <div className="project-typology-chips" style={{ marginTop: 4 }}>
+                              {blockCount > 0 && (
+                                <span className="governance-pill tone-ok">{blockCount} bloco(s) · Masterplan</span>
+                              )}
+                              {amenCount > 0 && (
+                                <span className="governance-pill tone-neutral">{amenCount} itens lazer (Dossiê)</span>
+                              )}
+                            </div>
+                          );
+                        })()}
+
                         {group.typologyChips.length > 0 && (
                           <div className="project-typology-chips">
                             {group.typologyChips.map((chip) => (
@@ -1077,6 +1098,15 @@ export default function CatalogPage({
                         >
                           Ver ficha ({group.units.length})
                         </button>
+                        {onOpenDossier && (
+                          <button
+                            type="button"
+                            className="button button-quiet button-small"
+                            onClick={() => onOpenDossier(group.project)}
+                          >
+                            Dossiê
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="button button-primary button-small"

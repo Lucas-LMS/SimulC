@@ -19,12 +19,13 @@ import {
 import type { SimulationRecord, WorkspaceData } from "../lib/models";
 import type { PortfolioUnit } from "../data/portfolio";
 import type { AppToast, PageKey } from "../pages/Home";
-import { calculateSimulationEntry, type CalculatedSimulationEntry, type FlowScenario, type FullCalculation } from "../lib/calculator";
+import { calculateSimulationEntry, minimumActForPrice, type CalculatedSimulationEntry, type FlowScenario, type FullCalculation } from "../lib/calculator";
 import { generateComparisonWhatsAppMessage } from "../lib/whatsapp";
 import { calculateDocumentationEstimate, evaluatePocketThermometer, normalizeSimulationStatus, SIMULATION_STATUS_META } from "../lib/insights";
 import { unitPricePerM2Cents } from "../lib/catalogGroups";
-import { formatBRL } from "../lib/money";
+import { formatBRL, formatNumber } from "../lib/money";
 import { ComparisonVisualChart, type ComparisonChartItem } from "./SimulationCharts";
+import "../styles/modules.css";
 
 interface Props {
   workspace: WorkspaceData;
@@ -45,11 +46,19 @@ const deliveryFor = (simulation: SimulationRecord, unit?: PortfolioUnit) =>
 const financingFor = (simulation: SimulationRecord, price: number | null) => {
   const reported = simulation.gpmReportedFinancingAmountCents ?? null;
   const entered = simulation.financingAmountCents;
-  const cap = price === null ? null : Math.floor(price * 0.8);
-  const manualOverride = Boolean(simulation.financingManualOverride && entered !== null && cap !== null && entered > cap);
-  const validEntered = entered !== null && entered >= 0 ? entered : null;
-  const used = validEntered === null ? null : manualOverride || cap === null ? validEntered : Math.min(validEntered, cap);
-  const capped = !manualOverride && validEntered !== null && cap !== null && validEntered > cap;
+  if (!price || price <= 0) {
+    return { reported, entered, used: 0, cap: null, manualOverride: false, capped: false };
+  }
+  const cap = Math.floor(price * 0.8);
+  const validEntered =
+    entered !== null && Number.isFinite(entered) && entered >= 0 && entered <= price
+      ? entered
+      : null;
+  const manualOverride = Boolean(
+    validEntered !== null && simulation.financingManualOverride && validEntered > cap,
+  );
+  const used = validEntered === null ? null : manualOverride ? validEntered : Math.min(validEntered, cap);
+  const capped = !manualOverride && validEntered !== null && validEntered > cap;
   return { reported, entered, used, cap, manualOverride, capped };
 };
 
@@ -70,6 +79,9 @@ const alertsFor = (
     ...(simulation.includeDirect ? calculation?.directRobust?.warnings ?? [] : []),
   ];
   if (!unit) alerts.push("Unidade removida do catálogo; valores e condições precisam ser revistos.");
+  if (unit && (unit.active === false || unit.replacedById)) {
+    alerts.push("Unidade inativa ou substituída por versão mais recente no catálogo; confira o espelho vigente.");
+  }
   if (price === null || price <= 0) alerts.push("Preço pendente ou inválido nesta simulação.");
   if (unit && !deliveryFor(simulation, unit)) alerts.push(`Mês/ano de entrega pendente${unit.deliveryText ? ` (${unit.deliveryText})` : ""}.`);
   if (unit && !unit.source) alerts.push("Fonte do preço não informada.");
@@ -86,10 +98,20 @@ const alertsFor = (
 
 const flowText = (flow: FlowScenario | null | undefined) => {
   if (!flow) return "Fluxo pendente de dados para cálculo.";
+  if (flow.monthlyCount === 0) {
+    const annuals = flow.annualPayments.length
+      ? flow.annualPayments.map((payment) => `${dateText(payment.year, payment.month)}: ${formatBRL(payment.amountCents)}`).join(" · ")
+      : "sem intermediárias calculadas";
+    return `Sem mensais até as chaves; anuais: ${annuals}`;
+  }
   const count = flow.monthlyCount === null ? "Mensais pendentes" : `${flow.monthlyCount} mensais`;
-  const amount = flow.regularMonthlyCents === null ? "valor mensal pendente" : `${formatBRL(flow.regularMonthlyCents)} cada`;
+  const unitVal = flow.monthlyCount === 1 ? (flow.finalMonthlyCents ?? flow.regularMonthlyCents) : flow.regularMonthlyCents;
+  const amount = unitVal === null ? "valor mensal pendente" : `${formatBRL(unitVal)} cada`;
   const last =
-    flow.finalMonthlyCents !== null && flow.regularMonthlyCents !== null && flow.finalMonthlyCents !== flow.regularMonthlyCents
+    flow.monthlyCount !== 1 &&
+    flow.finalMonthlyCents !== null &&
+    flow.regularMonthlyCents !== null &&
+    flow.finalMonthlyCents !== flow.regularMonthlyCents
       ? `; última ${formatBRL(flow.finalMonthlyCents)} com ajuste residual`
       : "";
   const annuals = flow.annualPayments.length
@@ -102,7 +124,7 @@ const normalize = (value: string) =>
   value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR");
 
 const deliveryOrderScore = (delivery: { year: number; month: number } | null, unit?: PortfolioUnit): number | null => {
-  if (unit && /pronto/i.test(unit.deliveryText) && !delivery) return 0;
+  if (unit && (unit.deliveryStatus === "delivered" || /pront[oa]|imediat[oa]/i.test(unit.deliveryText)) && !delivery) return 0;
   if (delivery) return delivery.year * 12 + delivery.month;
   if (unit?.deliveryYear) return unit.deliveryYear * 12 + (unit.deliveryMonth ?? 12);
   return null;
@@ -592,7 +614,11 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                             <span>
                               {pocket.priceIncomePercent !== null
                                 ? `PRICE: ${pocket.priceIncomePercent.toFixed(1).replace(".", ",")}% da renda`
-                                : "Bolso dentro do orçamento"}
+                                : pocket.items.some((item) => item.status === "over")
+                                  ? "Acima do orçamento informado"
+                                  : pocket.items.some((item) => item.status === "attention")
+                                    ? "Orçamento em atenção"
+                                    : "Bolso dentro do orçamento"}
                             </span>
                           </div>
                         )}
@@ -814,7 +840,7 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                                 {isBest && <small className="comparison-best">Menor ato robusto</small>}
                                 <small>
                                   Mínimo 2,5%:{" "}
-                                  {price !== null ? formatBRL(calculation?.minimumActCents ?? Math.round(price * 0.025)) : "Pendente"}
+                                  {price !== null ? formatBRL(calculation?.minimumActCents ?? minimumActForPrice(price)) : "Pendente"}
                                 </small>
                               </td>
                             );
@@ -851,7 +877,7 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                           {selectedDetails.map(({ simulation, calculation }) => (
                             <td key={simulation.id}>
                               {simulation.includeDirect && calculation
-                                ? `${calculation.directPrePercent}% · ${formatBRL(calculation.directPreCents)}`
+                                ? `${formatNumber(calculation.directPrePercent, 1)}% · ${formatBRL(calculation.directPreCents)}`
                                 : "Não incluída"}
                               {simulation.includeDirect && <small>{flowText(calculation?.directRobust)}</small>}
                               {simulation.includeDirect && calculation && !calculation.directVisible && (
@@ -867,7 +893,7 @@ export default function ComparePage({ workspace, onLoadSimulation, onNotify, onN
                           {selectedDetails.map(({ simulation, calculation }) => (
                             <td key={simulation.id}>
                               {simulation.includeDirect && calculation
-                                ? `${formatBRL(calculation.directPostCents)} · ${calculation.directPostPercent}%`
+                                ? `${formatBRL(calculation.directPostCents)} · ${formatNumber(calculation.directPostPercent, 1)}%`
                                 : "Não incluída"}
                               <small>Somente montante, sem prazo presumido</small>
                             </td>

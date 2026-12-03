@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  BookOpenCheck,
   Calculator,
   Check,
   ClipboardCheck,
@@ -23,6 +22,8 @@ import { buildGoogleMapsUrl, DEFAULT_BROKER_FAQ, PRE_PROPOSAL_CHECKLIST } from "
 import { calculateDocumentationEstimate, classifyIncomeBracket, MCMV_SBPE_BRACKETS } from "../lib/insights";
 import { formatBRL } from "../lib/money";
 import { createId } from "../lib/storage";
+import { formatWhatsappHref } from "../lib/whatsapp";
+import "../styles/modules.css";
 
 interface Props {
   workspace: WorkspaceData;
@@ -112,13 +113,10 @@ export default function SupportHubPage({ workspace, setWorkspace, onNotify }: Pr
     [workspace.portfolio],
   );
 
-  const normalizedWaHref = useMemo(() => {
-    const digits = waPhone.replace(/\D/g, "");
-    const phone = digits ? (digits.startsWith("55") ? digits : `55${digits}`) : "";
-    return phone
-      ? `https://wa.me/${phone}?text=${encodeURIComponent(waMessage)}`
-      : `https://wa.me/?text=${encodeURIComponent(waMessage)}`;
-  }, [waPhone, waMessage]);
+  const normalizedWaHref = useMemo(
+    () => formatWhatsappHref(waPhone, waMessage),
+    [waPhone, waMessage],
+  );
 
   const faqItems: BrokerFaqItem[] = workspace.faq ?? DEFAULT_BROKER_FAQ;
   const stands: BrokerStandItem[] = workspace.stands ?? [];
@@ -323,26 +321,47 @@ export default function SupportHubPage({ workspace, setWorkspace, onNotify }: Pr
             </button>
           </div>
 
-          <div className="support-faq-list">
-            {filteredFaq.map((item) => (
-              <details className="panel support-faq-card" key={item.id}>
-                <summary>
-                  <span className="governance-pill tone-neutral">{item.category}</span>
-                  <strong>{item.question}</strong>
-                </summary>
-                <div className="support-faq-body">
-                  <p>{item.answer}</p>
-                  <button
-                    type="button"
-                    className="text-button danger-text"
-                    onClick={() => removeFaq(item.id)}
-                  >
-                    <Trash2 size={13} /> Remover
-                  </button>
-                </div>
-              </details>
-            ))}
-          </div>
+          {filteredFaq.length > 0 ? (
+            <div className="support-faq-list">
+              {filteredFaq.map((item) => (
+                <details className="panel support-faq-card" key={item.id}>
+                  <summary>
+                    <span className="governance-pill tone-neutral">{item.category}</span>
+                    <strong>{item.question}</strong>
+                  </summary>
+                  <div className="support-faq-body">
+                    <p>{item.answer}</p>
+                    <button
+                      type="button"
+                      className="text-button danger-text"
+                      onClick={() => removeFaq(item.id)}
+                    >
+                      <Trash2 size={13} /> Remover
+                    </button>
+                  </div>
+                </details>
+              ))}
+            </div>
+          ) : (
+            <section className="support-empty-state" role="status">
+              <HelpCircle size={22} />
+              <strong>
+                {faqItems.length
+                  ? "Nenhuma pergunta encontrada para essa busca."
+                  : "Nenhuma pergunta cadastrada no FAQ interno."}
+              </strong>
+              <p>
+                {faqItems.length
+                  ? "Tente outro termo ou limpe a busca para ver todas as orientações."
+                  : "Adicione suas próprias perguntas e roteiros no formulário abaixo."}
+              </p>
+              {faqQuery.trim() && (
+                <button type="button" className="button button-quiet button-small" onClick={() => setFaqQuery("")}>
+                  <RotateCcw size={13} /> Limpar busca
+                </button>
+              )}
+            </section>
+          )}
 
           <section className="panel support-form-panel">
             <div className="section-heading">

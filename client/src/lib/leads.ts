@@ -64,9 +64,12 @@ const parseBirthAge = (value: string, today: Date): number | null => {
   return age >= 18 && age <= 110 ? age : null;
 };
 
-const parseBedrooms = (value: string): number | null => {
-  const match = normalize(value).match(/\b(\d{1,2})\s*(?:quartos?|q(?:tos?)?)\b/);
-  return match ? Number(match[1]) : null;
+export const parseBedrooms = (value: string): number | null => {
+  const normalized = normalize(value);
+  const match = normalized.match(/\b(\d{1,2})\s*(?:quartos?|q(?:tos?)?)\b/);
+  if (match) return Number(match[1]);
+  if (/\b(?:double\s+studio|studio|loft)\b/.test(normalized)) return 1;
+  return null;
 };
 
 const parseParking = (value: string): boolean | null => {

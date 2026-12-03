@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseGpmText } from "../gpm";
-import { parseLeadForm, recommendUnitsForLead } from "../leads";
+import { parseBedrooms, parseLeadForm, recommendUnitsForLead } from "../leads";
+import { duplicateSimulationRecord, makeNewSimulation } from "../simulations";
 import { projectClientPriceProfile } from "../clientPriceProfile";
 import { buildInternalSummary, generateWhatsAppMessage } from "../whatsapp";
 import { calculateAll } from "../calculator";
@@ -30,6 +31,65 @@ describe("parseGpmText", () => {
     const parsed = parseGpmText("Prazo: 35 anos");
     expect(parsed.termMonths).toBe(420);
   });
+
+  it("supports dot-decimal amounts, prevents trailing PII/notes leakage, skips header matches, and falls back to SAC with system hints", () => {
+    const parsed = parseGpmText(`
+      Resumo do Financiamento Habitacional
+      Valor do financiamento: R$ 240.000,00
+      1ª parcela: R$ 2.150.50
+      Prazo de financiamento (em meses)
+      Prazo: 360 meses
+      Tabela SAC / TR
+      Taxa de juros: 8,16% a.a.
+      CPF: 123.456.789-00
+      Observações: Cliente deseja simular com FGTS depois
+    `);
+    expect(parsed.financingAmountCents).toBe(240_000_00);
+    expect(parsed.firstInstallmentCents).toBe(2_150_50);
+    expect(parsed.termMonths).toBe(360);
+    expect(parsed.financingSystem).toBe("SAC");
+    expect(parsed.rate).toBe("8,16% a.a.");
+
+    const dotDecimal = parseGpmText("1ª parcela PRICE: R$ 2150.50\nSAC CAIXA: 0800 726 0101");
+    expect(dotDecimal.firstInstallmentCents).toBe(2_150_50);
+    expect(dotDecimal.financingSystem).toBe("PRICE");
+
+    const inlinePii = parseGpmText("Taxas e encargos: MIP + DFI CPF: 111.222.333-44");
+    expect(inlinePii.fees).toBe("MIP + DFI");
+  });
+});
+
+describe("simulations lifecycle helpers", () => {
+  it("initializes defaults on makeNewSimulation and resets workflow fields + clones dates on duplicateSimulationRecord", () => {
+    const fresh = makeNewSimulation("c1", "p1");
+    expect(fresh.status).toBe("rascunho");
+    expect(fresh.nextStep).toBe("");
+    expect(fresh.gpmReportedFirstPriceInstallmentCents).toBeNull();
+    expect(fresh.bankConditionStatus).toBe("pending");
+
+    const modified = {
+      ...fresh,
+      status: "negociacao" as const,
+      nextStep: "Enviar proposta atualizada",
+      lossReason: "Sem entrada",
+      followUpDate: "2026-12-01",
+      origin: "lead_recommendation" as const,
+      recommendation: { score: 80, reasons: ["Região"], mismatches: [] },
+      deliveryOverride: { year: 2029, month: 8 },
+    };
+    const copy = duplicateSimulationRecord(modified);
+    expect(copy.id).not.toBe(modified.id);
+    expect(copy.status).toBe("rascunho");
+    expect(copy.nextStep).toBe("");
+    expect(copy.lossReason).toBeUndefined();
+    expect(copy.followUpDate).toBeUndefined();
+    expect(copy.origin).toBeUndefined();
+    expect(copy.recommendation).toBeUndefined();
+    expect(copy.actDate).toEqual(modified.actDate);
+    expect(copy.actDate).not.toBe(modified.actDate);
+    expect(copy.deliveryOverride).toEqual(modified.deliveryOverride);
+    expect(copy.deliveryOverride).not.toBe(modified.deliveryOverride);
+  });
 });
 
 describe("leads parsing & recommendations", () => {
@@ -53,6 +113,29 @@ describe("leads parsing & recommendations", () => {
     const recs = recommendUnitsForLead(draft, initialPortfolio);
     expect(recs.length).toBeGreaterThan(0);
     expect(recs.some((r) => /vaga\s+avulsa/i.test(r.unit.typology))).toBe(false);
+  });
+
+  it("maps Studio, Double Studio, Loft, and Studio / 1Q to 1 bedroom unless explicit bedrooms are stated", () => {
+    expect(parseBedrooms("Studio")).toBe(1);
+    expect(parseBedrooms("Studio / 1Q")).toBe(1);
+    expect(parseBedrooms("Double Studio")).toBe(1);
+    expect(parseBedrooms("Garden Loft s/ vaga")).toBe(1);
+    expect(parseBedrooms("Studio s/ vista · 1 vaga")).toBe(1);
+    expect(parseBedrooms("Double Studio 2 quartos")).toBe(2);
+    expect(parseBedrooms("Vaga avulsa")).toBeNull();
+
+    const recs = recommendUnitsForLead(
+      {
+        preferences: {
+          desiredAreas: "Porto Maravilha/Centro",
+          bedrooms: 1,
+          parking: null,
+          deliveryYear: null,
+        },
+      },
+      initialPortfolio,
+    );
+    expect(recs.some((r) => /Studio/i.test(r.unit.typology) && r.reasons.some((msg) => msg.includes("1 quartos")))).toBe(true);
   });
 });
 
