@@ -272,12 +272,73 @@ export interface DossierExternalRef {
   summary: string;
 }
 
+export type DossierDocumentType =
+  | "book"
+  | "masterplan"
+  | "planta_unidade"
+  | "planta_area_comum"
+  | "ficha_tecnica"
+  | "tabela_comercial"
+  | "implantacao"
+  | "institucional";
+
+export interface DossierProcessedDocMeta {
+  id: string;
+  name: string;
+  docType: DossierDocumentType;
+  contentHash: string;
+  processedAt: string;
+  documentDate?: string;
+  pageCount: number;
+  ocrUsed: boolean;
+  extractedItemCount: number;
+}
+
+export interface DossierMasterplanBlock {
+  name: string;
+  floors?: string;
+  page: number;
+  sourceName: string;
+}
+
+export interface DossierMasterplanAccess {
+  label: string;
+  kind: "pedestres" | "veiculos" | "portaria" | "misto";
+  page: number;
+  sourceName: string;
+}
+
+export interface DossierMasterplanZone {
+  label: string;
+  category: "piscina" | "quadra" | "playground" | "churrasqueira" | "verde" | "convivencia" | "pet" | "lazer";
+  page: number;
+  sourceName: string;
+}
+
+export interface DossierMasterplanAnalysis {
+  sourceName: string;
+  sourceDate?: string;
+  isConceptual?: boolean;
+  previewStorageKey?: string;
+  pageCount: number;
+  ocrUsed: boolean;
+  blocks: DossierMasterplanBlock[];
+  accessPoints: DossierMasterplanAccess[];
+  leisureZones: DossierMasterplanZone[];
+  parkingAndMobility: Array<{ label: string; page: number; sourceName: string }>;
+  commercialAreas: Array<{ label: string; page: number; sourceName: string }>;
+  sectorsOrPhases: Array<{ label: string; page: number; sourceName: string }>;
+  unidentifiedNotes: string[];
+}
+
 export interface ProjectDossier {
   projectKey: string;
   projectName: string;
   updatedAt: string;
   processedMaterialIds: string[];
   processedDocumentIds: string[];
+  processedDocsMeta?: DossierProcessedDocMeta[];
+  masterplan?: DossierMasterplanAnalysis;
   address: DossierFieldTrace<string>;
   neighborhood: DossierFieldTrace<string>;
   region: DossierFieldTrace<string>;

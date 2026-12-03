@@ -7,6 +7,7 @@ import type {
   BrokerProfile,
   DossierFeatureItem,
   DossierFieldTrace,
+  DossierMasterplanAnalysis,
   DossierPoiItem,
   ProjectDossier,
 } from "./models";
@@ -324,6 +325,36 @@ const collectUniquePois = (dossier: ProjectDossier): Array<{ name: string; categ
   return out;
 };
 
+const formatMasterplanSpecSummary = (masterplan?: DossierMasterplanAnalysis): string | null => {
+  if (!masterplan) return null;
+  const blocksCount = (masterplan.blocks ?? []).filter((block) => Boolean(block?.name?.trim())).length;
+  const validAccesses = (masterplan.accessPoints ?? []).filter((access) => Boolean(access?.label?.trim()));
+  const accessCount = validAccesses.length;
+
+  if (blocksCount === 0 && accessCount === 0) {
+    return null;
+  }
+
+  const parts: string[] = [];
+  if (blocksCount > 0) {
+    parts.push(`${blocksCount} ${blocksCount === 1 ? "bloco" : "blocos"}`);
+  }
+  if (accessCount > 0) {
+    const hasPortaria = validAccesses.some(
+      (access) => access.kind === "portaria" || /\bportaria\b/i.test(access.label),
+    );
+    parts.push(
+      hasPortaria
+        ? "Portaria/Acessos identificados"
+        : `${accessCount} ${accessCount === 1 ? "acesso identificado" : "acessos identificados"}`,
+    );
+  }
+  if (masterplan.isConceptual) {
+    parts.push("preliminar");
+  }
+  return sanitizeInline(parts.join(" · "));
+};
+
 /**
  * Gera resumo limpo e formatado para envio via WhatsApp a partir do Dossiê do Empreendimento
  * e das unidades ativas do portfólio.
@@ -344,6 +375,7 @@ export const buildDossierWhatsappSummary = (
   const priceInfo = resolveStartingPrice(dossier, units);
   const delivery = resolveDeliveryForecast(dossier, units);
   const totalUnits = readTraceDisplay(dossier.totalUnits);
+  const masterplanSummary = formatMasterplanSpecSummary(dossier.masterplan);
   const typologies = resolveTypologies(dossier, units);
   const amenities = deduplicateFeatures(dossier.amenities);
   const differentials = deduplicateFeatures(dossier.differentials);
@@ -367,6 +399,9 @@ export const buildDossierWhatsappSummary = (
   }
   lines.push(`🗓️ *Entrega prevista:* ${delivery}`);
   lines.push(`🏗️ *Total de unidades:* ${totalUnits.text}`);
+  if (masterplanSummary) {
+    lines.push(`🗺️ *Implantação:* ${masterplanSummary}`);
+  }
 
   if (typologies.length) {
     lines.push("");
@@ -555,6 +590,7 @@ export const renderDossierCardBlob = async (
   const blocksAndFloors = readTraceDisplay(dossier.blocksAndFloors);
   const elevators = readTraceDisplay(dossier.elevators);
   const addressDisplay = readTraceDisplay(dossier.address, "A confirmar no book");
+  const masterplanSummary = formatMasterplanSpecSummary(dossier.masterplan);
   const typologies = resolveTypologies(dossier, units);
   const amenities = deduplicateFeatures(dossier.amenities);
   const differentials = deduplicateFeatures(dossier.differentials);
@@ -669,8 +705,8 @@ export const renderDossierCardBlob = async (
 
   let y = headerH + 26;
 
-  // 1. Card de Ficha Técnica (Entrega, Unidades, Blocos/Pavimentos, Elevadores, Endereço)
-  const specsH = 246;
+  // 1. Card de Ficha Técnica (Entrega, Unidades, Blocos/Pavimentos, Elevadores, Endereço e Implantação)
+  const specsH = masterplanSummary ? 294 : 246;
   drawCardShell(marginX, y, contentWidth, specsH, "#1d645c");
 
   ctx.fillStyle = "#1d645c";
@@ -700,14 +736,21 @@ export const renderDossierCardBlob = async (
   const colLeftX = marginX + 34;
   const colRightX = marginX + 504;
   const halfColW = 420;
+  const specRow1Y = y + (masterplanSummary ? 74 : 76);
+  const specRow2Y = y + (masterplanSummary ? 133 : 138);
+  const specRow3Y = y + (masterplanSummary ? 192 : 200);
 
-  drawSpecCell("ENTREGA PREVISTA", delivery, /^a confirmar/i.test(delivery), colLeftX, y + 76, halfColW);
-  drawSpecCell("TOTAL DE UNIDADES", totalUnits.text, totalUnits.isPending, colRightX, y + 76, halfColW);
+  drawSpecCell("ENTREGA PREVISTA", delivery, /^a confirmar/i.test(delivery), colLeftX, specRow1Y, halfColW);
+  drawSpecCell("TOTAL DE UNIDADES", totalUnits.text, totalUnits.isPending, colRightX, specRow1Y, halfColW);
 
-  drawSpecCell("BLOCOS / PAVIMENTOS", blocksAndFloors.text, blocksAndFloors.isPending, colLeftX, y + 138, halfColW);
-  drawSpecCell("ELEVADORES", elevators.text, elevators.isPending, colRightX, y + 138, halfColW);
+  drawSpecCell("BLOCOS / PAVIMENTOS", blocksAndFloors.text, blocksAndFloors.isPending, colLeftX, specRow2Y, halfColW);
+  drawSpecCell("ELEVADORES", elevators.text, elevators.isPending, colRightX, specRow2Y, halfColW);
 
-  drawSpecCell("ENDEREÇO", addressDisplay.text, addressDisplay.isPending, colLeftX, y + 200, contentWidth - 68, 19);
+  drawSpecCell("ENDEREÇO", addressDisplay.text, addressDisplay.isPending, colLeftX, specRow3Y, contentWidth - 68, 19);
+
+  if (masterplanSummary) {
+    drawSpecCell("IMPLANTAÇÃO", masterplanSummary, false, colLeftX, y + 250, contentWidth - 68, 19);
+  }
 
   y += specsH + 20;
 

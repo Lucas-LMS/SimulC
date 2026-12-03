@@ -8,7 +8,9 @@ import type {
   DossierFeatureItem,
   DossierFieldAlternative,
   DossierFieldTrace,
+  DossierMasterplanAnalysis,
   DossierPoiItem,
+  DossierProcessedDocMeta,
   DossierSourceKind,
   DossierTypologyItem,
   ImportedDocument,
@@ -147,7 +149,7 @@ const formatAreaFromUnit = (unit: PortfolioUnit): string | undefined => {
   return undefined;
 };
 
-const typologyDedupeKey = (item: Pick<DossierTypologyItem, "label" | "areaM2" | "parking" | "bedrooms">): string => {
+export const typologyDedupeKey = (item: Pick<DossierTypologyItem, "label" | "areaM2" | "parking" | "bedrooms">): string => {
   const normLabel = normalizeCatalogKey(item.label)
     .replace(/\b(\d)\s*quartos?\b/g, "$1q")
     .replace(/\b(\d)\s*qts?\b/g, "$1q")
@@ -606,7 +608,7 @@ export const findRelatedDocuments = (
 // -------------------- Leitura de PDF por página --------------------
 
 let pdfjsReady: Promise<typeof import("pdfjs-dist")> | null = null;
-const loadPdfJs = async () => {
+export const loadPdfJs = async () => {
   if (!pdfjsReady) {
     pdfjsReady = Promise.all([
       import("pdfjs-dist"),
@@ -1372,6 +1374,238 @@ export const mergeDossierExtraction = (
   }
 
   return next;
+};
+
+const canonicalAmenityKey = (label: string): string => {
+  const norm = normalizeCatalogKey(label);
+  if (/^(?:espaco\s+(?:de\s+)?convivencia\s+praca|praca|espaco\s+(?:de\s+)?convivencia)$/.test(norm)) {
+    return "praca_convivencia";
+  }
+  if (/^(?:area\s+verde\s+bosque|area\s+verde|bosque)$/.test(norm)) {
+    return "area_verde_bosque";
+  }
+  if (/^(?:academia\s+fitness|academia|espaco\s+fitness|fitness)$/.test(norm)) {
+    return "academia_fitness";
+  }
+  return norm;
+};
+
+const mergeAmenitiesConservative = (
+  existing: DossierFeatureItem[],
+  incoming: DossierFeatureItem[],
+): DossierFeatureItem[] => {
+  const seen = new Set(existing.map((item) => canonicalAmenityKey(item.label)));
+  const merged = [...existing];
+  for (const item of incoming) {
+    const key = canonicalAmenityKey(item.label);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  return merged;
+};
+
+const upsertProcessedDocMeta = (
+  existing: DossierProcessedDocMeta[] | undefined,
+  docMeta: DossierProcessedDocMeta,
+): DossierProcessedDocMeta[] => {
+  const list = existing ?? [];
+  const filtered = list.filter(
+    (entry) =>
+      entry.id !== docMeta.id &&
+      !(Boolean(docMeta.contentHash) && entry.contentHash === docMeta.contentHash && entry.name === docMeta.name),
+  );
+  return [...filtered, docMeta];
+};
+
+const dedupeMasterplanList = <T>(
+  existing: T[],
+  incoming: T[],
+  keyFn: (item: T) => string,
+): T[] => {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of [...existing, ...incoming]) {
+    const key = keyFn(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+};
+
+const mergeMasterplanRecords = (
+  existing: DossierMasterplanAnalysis | undefined,
+  incoming: DossierMasterplanAnalysis,
+): DossierMasterplanAnalysis => {
+  const previewStorageKey = incoming.previewStorageKey ?? existing?.previewStorageKey;
+  if (!existing || normalizeCatalogKey(existing.sourceName) === normalizeCatalogKey(incoming.sourceName)) {
+    return {
+      ...incoming,
+      ...(previewStorageKey ? { previewStorageKey } : {}),
+    };
+  }
+
+  return {
+    sourceName: incoming.sourceName,
+    ...(incoming.sourceDate ?? existing.sourceDate ? { sourceDate: incoming.sourceDate ?? existing.sourceDate } : {}),
+    isConceptual: Boolean(existing.isConceptual || incoming.isConceptual),
+    ...(previewStorageKey ? { previewStorageKey } : {}),
+    pageCount: existing.pageCount + incoming.pageCount,
+    ocrUsed: existing.ocrUsed || incoming.ocrUsed,
+    blocks: dedupeMasterplanList(existing.blocks, incoming.blocks, (b) => normalizeCatalogKey(b.name).replace(/\b0+(\d+)\b/g, "$1")),
+    accessPoints: dedupeMasterplanList(existing.accessPoints, incoming.accessPoints, (a) => `${a.kind}:${normalizeCatalogKey(a.label)}`),
+    leisureZones: dedupeMasterplanList(existing.leisureZones, incoming.leisureZones, (z) => canonicalAmenityKey(z.label)),
+    parkingAndMobility: dedupeMasterplanList(existing.parkingAndMobility, incoming.parkingAndMobility, (p) => normalizeCatalogKey(p.label)),
+    commercialAreas: dedupeMasterplanList(existing.commercialAreas, incoming.commercialAreas, (c) => normalizeCatalogKey(c.label)),
+    sectorsOrPhases: dedupeMasterplanList(existing.sectorsOrPhases, incoming.sectorsOrPhases, (s) => normalizeCatalogKey(s.label)),
+    unidentifiedNotes: dedupeMasterplanList(existing.unidentifiedNotes, incoming.unidentifiedNotes, normalizeCatalogKey),
+  };
+};
+
+const synthesizeBlocksTraceFromMasterplan = (
+  analysis: DossierMasterplanAnalysis,
+  sourceKind: DossierSourceKind,
+  referenceDate?: string,
+): DossierFieldTrace<string> | undefined => {
+  if (!analysis.blocks.length) return undefined;
+  const allTowers = analysis.blocks.every((b) => /^torre\b/i.test(b.name));
+  const allBuildings = analysis.blocks.every((b) => /^edif[íi]cio\b/i.test(b.name));
+  const noun = allTowers
+    ? analysis.blocks.length === 1
+      ? "torre"
+      : "torres"
+    : allBuildings
+      ? analysis.blocks.length === 1
+        ? "edifício"
+        : "edifícios"
+      : analysis.blocks.length === 1
+        ? "bloco"
+        : "blocos";
+
+  const uniqueFloors = [
+    ...new Set(analysis.blocks.map((b) => b.floors?.trim()).filter((f): f is string => Boolean(f))),
+  ];
+  const value =
+    analysis.blocks.length === 1
+      ? uniqueFloors.length === 1
+        ? `${analysis.blocks[0].name}, ${uniqueFloors[0]}`
+        : analysis.blocks[0].name
+      : uniqueFloors.length === 1
+        ? `${analysis.blocks.length} ${noun}, ${uniqueFloors[0]}`
+        : `${analysis.blocks.length} ${noun}`;
+
+  const first = analysis.blocks[0];
+  return makeExtractedTrace(value, first.page, first.sourceName || analysis.sourceName, sourceKind, referenceDate);
+};
+
+const synthesizeCommercialTraceFromMasterplan = (
+  analysis: DossierMasterplanAnalysis,
+  sourceKind: DossierSourceKind,
+  referenceDate?: string,
+): DossierFieldTrace<string> | undefined => {
+  if (!analysis.commercialAreas.length) return undefined;
+  const counted = analysis.commercialAreas.find((c) => /\d+\s*lojas?/i.test(c.label));
+  const target = counted ?? analysis.commercialAreas[0];
+  const value = counted
+    ? counted.label
+    : [...new Set(analysis.commercialAreas.map((c) => c.label.trim()).filter(Boolean))].join(", ");
+  if (!value) return undefined;
+  return makeExtractedTrace(value, target.page, target.sourceName || analysis.sourceName, sourceKind, referenceDate);
+};
+
+const extractTotalUnitsFromMasterplan = (
+  analysis: DossierMasterplanAnalysis,
+  sourceKind: DossierSourceKind,
+  referenceDate?: string,
+): DossierFieldTrace<string> | undefined => {
+  for (const note of analysis.unidentifiedNotes) {
+    const found = extractTotalUnitsFromLine(note);
+    if (found) return makeExtractedTrace(found, 1, analysis.sourceName, sourceKind, referenceDate);
+  }
+  for (const sector of analysis.sectorsOrPhases) {
+    const found = extractTotalUnitsFromLine(sector.label);
+    if (found) return makeExtractedTrace(found, sector.page, sector.sourceName || analysis.sourceName, sourceKind, referenceDate);
+  }
+  return undefined;
+};
+
+/**
+ * Mescla de forma conservadora os dados estruturados de um Masterplan/Implantação
+ * ao dossiê do empreendimento, preservando campos já confirmados, sinalizando
+ * divergências quando houver conflito e registrando metadados de processamento.
+ */
+export const mergeMasterplanIntoDossier = (
+  current: ProjectDossier,
+  analysis: DossierMasterplanAnalysis,
+  docMeta: DossierProcessedDocMeta,
+  extractedFacts?: Partial<DossierExtractionResult>,
+): ProjectDossier => {
+  const sourceKind: DossierSourceKind = docMeta.docType === "tabela_comercial" ? "commercial_table" : "book_pdf";
+  const sourceName = docMeta.name || analysis.sourceName;
+  const referenceDate = docMeta.documentDate ?? analysis.sourceDate;
+  const sourceMeta: DossierMergeSourceMeta = {
+    sourceKind,
+    sourceName,
+    ...(referenceDate ? { referenceDate } : {}),
+  };
+
+  const leisureAmenities: DossierFeatureItem[] = analysis.leisureZones.map((zone) => ({
+    label: zone.label,
+    sourceName: zone.sourceName || sourceName,
+    sourceKind,
+    page: zone.page,
+  }));
+
+  const synthesizedBlocks = synthesizeBlocksTraceFromMasterplan(analysis, sourceKind, referenceDate);
+  const extractedBlocksHasFloors = Boolean(
+    extractedFacts?.blocksAndFloors?.value && /pavimento|andar|t[ée]rreo|subsolo/i.test(extractedFacts.blocksAndFloors.value),
+  );
+  const synthesizedBlocksHasFloors = Boolean(
+    synthesizedBlocks?.value && /pavimento|andar|t[ée]rreo|subsolo/i.test(synthesizedBlocks.value),
+  );
+  const incomingBlocksTrace =
+    extractedBlocksHasFloors && !synthesizedBlocksHasFloors
+      ? extractedFacts?.blocksAndFloors
+      : (synthesizedBlocks ?? extractedFacts?.blocksAndFloors);
+
+  const synthesizedCommercial = synthesizeCommercialTraceFromMasterplan(analysis, sourceKind, referenceDate);
+  const incomingCommercialTrace =
+    extractedFacts?.commercialStores?.value && /\d+/.test(extractedFacts.commercialStores.value)
+      ? extractedFacts.commercialStores
+      : (synthesizedCommercial ?? extractedFacts?.commercialStores);
+
+  const skipGenericCommercialOverride = Boolean(
+    current.commercialStores.status !== "pending" &&
+      current.commercialStores.value &&
+      /\d+/.test(current.commercialStores.value) &&
+      incomingCommercialTrace?.value &&
+      !/\d+/.test(incomingCommercialTrace.value),
+  );
+
+  const incomingTotalUnitsTrace =
+    extractedFacts?.totalUnits ?? extractTotalUnitsFromMasterplan(analysis, sourceKind, referenceDate);
+
+  return {
+    ...current,
+    updatedAt: new Date().toISOString(),
+    processedDocsMeta: upsertProcessedDocMeta(current.processedDocsMeta, docMeta),
+    masterplan: mergeMasterplanRecords(current.masterplan, analysis),
+    address: mergeScalarFieldTrace(current.address, extractedFacts?.address, sourceMeta),
+    neighborhood: mergeScalarFieldTrace(current.neighborhood, extractedFacts?.neighborhood, sourceMeta),
+    region: mergeScalarFieldTrace(current.region, extractedFacts?.region, sourceMeta),
+    totalUnits: mergeScalarFieldTrace(current.totalUnits, incomingTotalUnitsTrace, sourceMeta),
+    blocksAndFloors: mergeScalarFieldTrace(current.blocksAndFloors, incomingBlocksTrace, sourceMeta),
+    elevators: mergeScalarFieldTrace(current.elevators, extractedFacts?.elevators, sourceMeta),
+    commercialStores: skipGenericCommercialOverride
+      ? current.commercialStores
+      : mergeScalarFieldTrace(current.commercialStores, incomingCommercialTrace, sourceMeta),
+    landArea: mergeScalarFieldTrace(current.landArea, extractedFacts?.landArea, sourceMeta),
+    deliveryForecast: mergeScalarFieldTrace(current.deliveryForecast, extractedFacts?.deliveryForecast, sourceMeta),
+    typologies: mergeTypologyItems(current.typologies, extractedFacts?.typologies ?? []),
+    amenities: mergeAmenitiesConservative(current.amenities, [...leisureAmenities, ...(extractedFacts?.amenities ?? [])]),
+    differentials: mergeFeatureItems(current.differentials, extractedFacts?.differentials ?? []),
+  };
 };
 
 // -------------------- Enriquecimento opcional via OpenStreetMap (Nominatim + Overpass) --------------------

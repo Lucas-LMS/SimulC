@@ -13,6 +13,7 @@ import {
   FileText,
   Globe,
   Layers,
+  Map as MapIcon,
   MapPin,
   Printer,
   RefreshCw,
@@ -23,6 +24,7 @@ import {
 import type {
   DossierExternalRef,
   DossierFieldTrace,
+  DossierProcessedDocMeta,
   DossierSourceKind,
   ProjectDossier,
   WorkspaceData,
@@ -31,7 +33,7 @@ import type { Dispatch, SetStateAction } from "react";
 import type { AppToast, PageKey } from "../pages/Home";
 import { groupCatalogByProject, unitBasePrice } from "../lib/catalogGroups";
 import { materialsForProject, normalizeCatalogKey } from "../lib/materials";
-import { getLocalMaterialBlob } from "../lib/fileStore";
+import { getLocalMaterialBlob, getMasterplanPreview, saveMasterplanPreview } from "../lib/fileStore";
 import {
   applyDossierToPortfolioUnits,
   createEmptyDossier,
@@ -40,7 +42,15 @@ import {
   extractPdfPagesText,
   findRelatedDocuments,
   mergeDossierExtraction,
+  mergeMasterplanIntoDossier,
 } from "../lib/dossier";
+import {
+  analyzeDossierGaps,
+  classifyDossierDocumentType,
+  computeBlobHash,
+  crossReferenceDossierSources,
+  extractMasterplanMultimodal,
+} from "../lib/masterplan";
 import {
   buildDossierWhatsappSummary,
   copyDossierCardPng,
@@ -48,6 +58,7 @@ import {
 } from "../lib/dossierCard";
 import { evaluateUnitGovernance, type UnitGovernanceReport } from "../lib/catalogGovernance";
 import { formatBRL } from "../lib/money";
+import MasterplanViewer from "./MasterplanViewer";
 import "../styles/dossier.css";
 
 interface Props {
@@ -130,9 +141,11 @@ export default function DossiePage({
     if (initialProjectName) return normalizeCatalogKey(initialProjectName);
     return projectGroups[0] ? normalizeCatalogKey(projectGroups[0].project) : "";
   });
-  const [activeTab, setActiveTab] = useState<"ficha" | "auditoria">("ficha");
+  const [activeTab, setActiveTab] = useState<"ficha" | "masterplan" | "auditoria">("ficha");
   const [processingBusy, setProcessingBusy] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [osmBusy, setOsmBusy] = useState(false);
+  const [masterplanPreviewUrl, setMasterplanPreviewUrl] = useState<string | null>(null);
   const [extTitle, setExtTitle] = useState("");
   const [extUrl, setExtUrl] = useState("");
   const [extType, setExtType] = useState<DossierExternalRef["sourceType"]>("cury_oficial");
@@ -190,6 +203,31 @@ export default function DossiePage({
     return createEmptyDossier(selectedGroup.project, projectUnits);
   }, [selectedGroup, savedDossier, projectUnits]);
 
+  useEffect(() => {
+    let active = true;
+    const key = dossier?.masterplan?.previewStorageKey;
+    if (!key) {
+      setMasterplanPreviewUrl(null);
+      return;
+    }
+    void getMasterplanPreview(key)
+      .then((url) => {
+        if (active) setMasterplanPreviewUrl(url);
+      })
+      .catch(() => {
+        if (active) setMasterplanPreviewUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [dossier?.masterplan?.previewStorageKey]);
+
+  const crossRefItems = useMemo(() => (dossier ? crossReferenceDossierSources(dossier) : []), [dossier]);
+  const gapItems = useMemo(
+    () => (dossier ? analyzeDossierGaps(dossier, projectUnits, relatedMaterials, relatedDocuments) : []),
+    [dossier, projectUnits, relatedMaterials, relatedDocuments],
+  );
+
   const saveDossier = (next: ProjectDossier) => {
     setWorkspace((current) => ({
       ...current,
@@ -200,21 +238,66 @@ export default function DossiePage({
     }));
   };
 
-  const processLocalMaterials = async () => {
-    if (!selectedGroup || !dossier) return;
-    setProcessingBusy(true);
-    try {
-      let working: ProjectDossier = savedDossier
-        ? { ...savedDossier }
-        : createEmptyDossier(selectedGroup.project, projectUnits);
-      let processedCount = 0;
+  const processProjectMaterials = async (
+    targetProject: string,
+    targetUnits: WorkspaceData["portfolio"],
+    existing: ProjectDossier | undefined,
+    forceReprocess = false,
+    onlyMaterialId?: string,
+  ): Promise<{ dossier: ProjectDossier; processedCount: number; skippedCount: number }> => {
+    const pKey = normalizeCatalogKey(targetProject);
+    const mats = materialsForProject(workspace.materials ?? [], targetProject);
+    const docs = findRelatedDocuments(targetProject, workspace.documents);
+    let working: ProjectDossier = existing ? { ...existing } : createEmptyDossier(targetProject, targetUnits);
+    let processedCount = 0;
+    let skippedCount = 0;
 
-      // 1. Process PDFs from Biblioteca Privada (IndexedDB)
-      for (const mat of relatedMaterials) {
-        if (!/pdf/i.test(mat.mimeType) && !/\.pdf$/i.test(mat.name)) continue;
-        try {
-          const blob = await getLocalMaterialBlob(mat.storagePath);
-          if (!blob) continue;
+    for (const mat of mats) {
+      if (onlyMaterialId && mat.id !== onlyMaterialId) continue;
+      const isPdf = /pdf/i.test(mat.mimeType) || /\.pdf$/i.test(mat.name);
+      const isImg = /^image\/(jpeg|png|webp)$/i.test(mat.mimeType) || /\.(jpg|jpeg|png|webp)$/i.test(mat.name);
+      if (!isPdf && !isImg) continue;
+
+      try {
+        const blob = await getLocalMaterialBlob(mat.storagePath);
+        if (!blob) continue;
+        const contentHash = await computeBlobHash(blob);
+        const alreadySameHash =
+          !forceReprocess &&
+          (working.processedDocsMeta ?? []).some((m) => m.id === mat.id && m.contentHash === contentHash);
+        if (alreadySameHash) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const docType = classifyDossierDocumentType(mat.name, mat.category);
+        if (docType === "masterplan" || docType === "implantacao") {
+          const { analysis, previewDataUrl, extractedFacts } = await extractMasterplanMultimodal(
+            blob,
+            mat.name,
+            mat.uploadedAt.slice(0, 10),
+          );
+          const previewKey = `masterplan:${pKey}`;
+          if (previewDataUrl) {
+            await saveMasterplanPreview(previewKey, previewDataUrl);
+            analysis.previewStorageKey = previewKey;
+            if (pKey === currentKey) setMasterplanPreviewUrl(previewDataUrl);
+          }
+          const docMeta: DossierProcessedDocMeta = {
+            id: mat.id,
+            name: mat.name,
+            docType,
+            contentHash,
+            processedAt: new Date().toISOString(),
+            documentDate: mat.uploadedAt.slice(0, 10),
+            pageCount: analysis.pageCount,
+            ocrUsed: analysis.ocrUsed,
+            extractedItemCount:
+              analysis.blocks.length + analysis.accessPoints.length + analysis.leisureZones.length,
+          };
+          working = mergeMasterplanIntoDossier(working, analysis, docMeta, extractedFacts);
+          processedCount += 1;
+        } else if (isPdf) {
           const pages = await extractPdfPagesText(blob, 24);
           if (!pages.length) continue;
           const sourceKind: DossierSourceKind = mat.category === "tabelas" ? "commercial_table" : "book_pdf";
@@ -230,38 +313,97 @@ export default function DossiePage({
             sourceKind,
             referenceDate: mat.uploadedAt.slice(0, 10),
           });
+          const docMeta: DossierProcessedDocMeta = {
+            id: mat.id,
+            name: mat.name,
+            docType,
+            contentHash,
+            processedAt: new Date().toISOString(),
+            documentDate: mat.uploadedAt.slice(0, 10),
+            pageCount: pages.length,
+            ocrUsed: false,
+            extractedItemCount: extracted.amenities.length + extracted.differentials.length + extracted.typologies.length,
+          };
+          working = {
+            ...working,
+            processedDocsMeta: [
+              ...(working.processedDocsMeta ?? []).filter((m) => m.id !== mat.id),
+              docMeta,
+            ],
+          };
           processedCount += 1;
-        } catch (err) {
-          console.warn("Falha ao ler PDF local para dossiê:", mat.name, err);
         }
+      } catch (err) {
+        console.warn("Falha ao ler material local para dossiê:", mat.name, err);
       }
+    }
 
-      // 2. Process Imported OCR Documents
-      for (const doc of relatedDocuments) {
-        if (!doc.rawText.trim()) continue;
-        const extracted = extractDossierFactsFromPages(
-          [{ page: 1, text: doc.rawText }],
-          doc.name,
-          "commercial_table",
-          doc.tableDate || doc.importedAt.slice(0, 10),
-        );
-        working = mergeDossierExtraction(working, extracted, {
-          documentId: doc.id,
-          sourceName: doc.name,
-          sourceKind: "commercial_table",
-          referenceDate: doc.tableDate || doc.importedAt.slice(0, 10),
-        });
-        processedCount += 1;
+    for (const doc of docs) {
+      if (onlyMaterialId || !doc.rawText.trim()) continue;
+      const docHash = `doc-${doc.rawText.length}-${doc.tableDate || doc.importedAt}`;
+      const alreadyDoc =
+        !forceReprocess && (working.processedDocsMeta ?? []).some((m) => m.id === doc.id && m.contentHash === docHash);
+      if (alreadyDoc) {
+        skippedCount += 1;
+        continue;
       }
+      const extracted = extractDossierFactsFromPages(
+        [{ page: 1, text: doc.rawText }],
+        doc.name,
+        "commercial_table",
+        doc.tableDate || doc.importedAt.slice(0, 10),
+      );
+      working = mergeDossierExtraction(working, extracted, {
+        documentId: doc.id,
+        sourceName: doc.name,
+        sourceKind: "commercial_table",
+        referenceDate: doc.tableDate || doc.importedAt.slice(0, 10),
+      });
+      const docMeta: DossierProcessedDocMeta = {
+        id: doc.id,
+        name: doc.name,
+        docType: classifyDossierDocumentType(doc.name, "tabelas", doc.rawText.slice(0, 300)),
+        contentHash: docHash,
+        processedAt: new Date().toISOString(),
+        documentDate: doc.tableDate || doc.importedAt.slice(0, 10),
+        pageCount: doc.pagesTotal ?? 1,
+        ocrUsed: false,
+        extractedItemCount: extracted.typologies.length,
+      };
+      working = {
+        ...working,
+        processedDocsMeta: [
+          ...(working.processedDocsMeta ?? []).filter((m) => m.id !== doc.id),
+          docMeta,
+        ],
+      };
+      processedCount += 1;
+    }
 
-      working.updatedAt = new Date().toISOString();
-      saveDossier(working);
+    working.updatedAt = new Date().toISOString();
+    return { dossier: working, processedCount, skippedCount };
+  };
+
+  const processLocalMaterials = async (forceReprocess = false, onlyMaterialId?: string) => {
+    if (!selectedGroup || !dossier) return;
+    setProcessingBusy(true);
+    try {
+      const { dossier: nextDossier, processedCount, skippedCount } = await processProjectMaterials(
+        selectedGroup.project,
+        projectUnits,
+        savedDossier,
+        forceReprocess,
+        onlyMaterialId,
+      );
+      saveDossier(nextDossier);
       onNotify?.({
         kind: processedCount > 0 ? "success" : "info",
         text:
           processedCount > 0
-            ? `Dossiê atualizado a partir de ${processedCount} documento(s)/book(s) locais.`
-            : "Nenhum PDF ou texto OCR adicional encontrado; dossiê inicializado com os dados do catálogo.",
+            ? `Dossiê atualizado a partir de ${processedCount} documento(s)${skippedCount > 0 ? ` (${skippedCount} já em cache por hash)` : ""}.`
+            : skippedCount > 0
+              ? `${skippedCount} documento(s) já processados sem alterações (hash idêntico).`
+              : "Nenhum PDF, Masterplan ou texto OCR adicional encontrado; dossiê inicializado com o catálogo.",
       });
     } catch (error) {
       onNotify?.({
@@ -270,6 +412,39 @@ export default function DossiePage({
       });
     } finally {
       setProcessingBusy(false);
+    }
+  };
+
+  const processPendingBatch = async () => {
+    setBatchBusy(true);
+    let updatedProjects = 0;
+    try {
+      const nextMap: Record<string, ProjectDossier> = { ...(workspace.dossiers ?? {}) };
+      for (const group of projectGroups) {
+        const key = normalizeCatalogKey(group.project);
+        const mats = materialsForProject(workspace.materials ?? [], group.project);
+        const docs = findRelatedDocuments(group.project, workspace.documents);
+        if (mats.length === 0 && docs.length === 0) continue;
+        const units = workspace.portfolio.filter((u) => normalizeCatalogKey(u.project) === key);
+        const { dossier: nextDossier, processedCount } = await processProjectMaterials(
+          group.project,
+          units,
+          nextMap[key],
+          false,
+        );
+        if (processedCount > 0) {
+          nextMap[key] = nextDossier;
+          updatedProjects += 1;
+        }
+      }
+      if (updatedProjects > 0) {
+        setWorkspace((current) => ({ ...current, dossiers: nextMap }));
+        onNotify?.({ kind: "success", text: `${updatedProjects} empreendimento(s) processado(s) em lote.` });
+      } else {
+        onNotify?.({ kind: "info", text: "Todos os empreendimentos com materiais já estão em dia." });
+      }
+    } finally {
+      setBatchBusy(false);
     }
   };
 
@@ -462,6 +637,15 @@ export default function DossiePage({
               <span className="eyebrow">PORTFÓLIO ({projectGroups.length})</span>
               <h2>Empreendimentos</h2>
             </div>
+            <button
+              type="button"
+              className="button button-quiet button-small"
+              disabled={batchBusy}
+              onClick={() => void processPendingBatch()}
+              title="Processar empreendimentos com materiais ainda não extraídos"
+            >
+              <RefreshCw size={12} className={batchBusy ? "spin" : ""} /> {batchBusy ? "Lote…" : "Lote"}
+            </button>
           </div>
           <div className="search-field">
             <FileSearch size={15} />
@@ -515,6 +699,18 @@ export default function DossiePage({
                   onClick={() => setActiveTab("ficha")}
                 >
                   <Sparkles size={14} /> Ficha visual
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === "masterplan"}
+                  className={`dossier-tab-btn ${activeTab === "masterplan" ? "active" : ""}`}
+                  onClick={() => setActiveTab("masterplan")}
+                >
+                  <MapIcon size={14} /> Masterplan & Cruzamento
+                  {gapItems.length > 0 && (
+                    <span className="governance-pill tone-neutral">{gapItems.length}</span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -788,6 +984,50 @@ export default function DossiePage({
                     </div>
                   </section>
 
+                  {dossier.masterplan && (
+                    <section className="panel" style={{ padding: 16 }}>
+                      <div className="section-heading" style={{ marginBottom: 10 }}>
+                        <div>
+                          <span className="eyebrow">IMPLANTAÇÃO / MASTERPLAN</span>
+                          <h3 className="dossier-section-title" style={{ margin: "4px 0 0" }}>
+                            <MapIcon size={16} /> {dossier.masterplan.sourceName}
+                          </h3>
+                        </div>
+                        <button
+                          type="button"
+                          className="button button-quiet button-small no-print"
+                          onClick={() => setActiveTab("masterplan")}
+                        >
+                          Ampliar Masterplan
+                        </button>
+                      </div>
+                      {masterplanPreviewUrl && (
+                        <img
+                          src={masterplanPreviewUrl}
+                          alt={`Masterplan de ${dossier.projectName}`}
+                          style={{ width: "100%", maxHeight: 320, objectFit: "contain", borderRadius: 10, border: "1px solid var(--sc-border)", marginBottom: 10 }}
+                        />
+                      )}
+                      <div className="dossier-chips-wrap">
+                        {dossier.masterplan.blocks.length > 0 && (
+                          <span className="dossier-feature-chip">
+                            {dossier.masterplan.blocks.length} bloco(s): {dossier.masterplan.blocks.map((b) => b.name).slice(0, 4).join(", ")}
+                          </span>
+                        )}
+                        {dossier.masterplan.accessPoints.length > 0 && (
+                          <span className="dossier-feature-chip">
+                            Acessos: {dossier.masterplan.accessPoints.map((a) => a.label).slice(0, 3).join(", ")}
+                          </span>
+                        )}
+                        {dossier.masterplan.sectorsOrPhases.length > 0 && (
+                          <span className="dossier-feature-chip">
+                            Fases: {dossier.masterplan.sectorsOrPhases.map((s) => s.label).join(", ")}
+                          </span>
+                        )}
+                      </div>
+                    </section>
+                  )}
+
                   <div className="dashboard-disclaimer">
                     <span>
                       Material orientativo gerado a partir de {relatedMaterials.length} arquivo(s) da Biblioteca e{" "}
@@ -797,6 +1037,131 @@ export default function DossiePage({
                   </div>
                 </div>
               </article>
+            )}
+
+            {activeTab === "masterplan" && (
+              <div className="dossier-main">
+                <MasterplanViewer
+                  masterplan={dossier.masterplan}
+                  previewUrl={masterplanPreviewUrl}
+                  onAddManualNote={(note) => {
+                    const currentMp = dossier.masterplan ?? {
+                      sourceName: "Revisão manual",
+                      pageCount: 1,
+                      ocrUsed: false,
+                      blocks: [],
+                      accessPoints: [],
+                      leisureZones: [],
+                      parkingAndMobility: [],
+                      commercialAreas: [],
+                      sectorsOrPhases: [],
+                      unidentifiedNotes: [],
+                    };
+                    saveDossier({
+                      ...dossier,
+                      masterplan: {
+                        ...currentMp,
+                        unidentifiedNotes: [...currentMp.unidentifiedNotes, note],
+                      },
+                      updatedAt: new Date().toISOString(),
+                    });
+                    onNotify?.({ kind: "success", text: "Observação adicionada à legenda da masterplan." });
+                  }}
+                  onRemoveManualNote={(index) => {
+                    if (!dossier.masterplan) return;
+                    saveDossier({
+                      ...dossier,
+                      masterplan: {
+                        ...dossier.masterplan,
+                        unidentifiedNotes: dossier.masterplan.unidentifiedNotes.filter((_, i) => i !== index),
+                      },
+                      updatedAt: new Date().toISOString(),
+                    });
+                  }}
+                />
+
+                <section className="panel dossier-audit-panel">
+                  <div className="section-heading">
+                    <div>
+                      <span className="eyebrow">CRUZAMENTO DE FONTES</span>
+                      <h2>Book × Masterplan × Catálogo ({crossRefItems.length})</h2>
+                    </div>
+                  </div>
+                  {crossRefItems.length > 0 ? (
+                    <div className="dossier-crossref-grid">
+                      {crossRefItems.map((item, idx) => (
+                        <div key={`${item.label}-${idx}`} className="dossier-crossref-row">
+                          <div>
+                            <strong style={{ fontSize: 13 }}>{item.label}</strong>
+                            <small className="small-note" style={{ display: "block" }}>
+                              {item.sources.join(" · ")}
+                            </small>
+                          </div>
+                          <span
+                            className={`governance-pill ${
+                              item.status === "ambos"
+                                ? "tone-ok"
+                                : item.status === "apenas_masterplan"
+                                  ? "tone-warning"
+                                  : "tone-neutral"
+                            }`}
+                          >
+                            {item.status === "ambos"
+                              ? "Confirmado em ambos"
+                              : item.status === "apenas_masterplan"
+                                ? "Apenas na Masterplan"
+                                : "Apenas no Book"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="small-note">
+                      Processe o Book e/ou a Masterplan para visualizar o cruzamento automático entre os documentos.
+                    </p>
+                  )}
+                </section>
+
+                <section className="panel dossier-audit-panel">
+                  <div className="section-heading">
+                    <div>
+                      <span className="eyebrow">ANÁLISE DE LACUNAS DOCUMENTAIS</span>
+                      <h2>Pendências e próximas ações ({gapItems.length})</h2>
+                    </div>
+                  </div>
+                  {gapItems.length > 0 ? (
+                    <div className="dossier-crossref-grid">
+                      {gapItems.map((gap) => (
+                        <div
+                          key={gap.fieldKey}
+                          className={`dossier-gap-card ${gap.reason === "divergencia" || gap.reason === "desatualizado" ? "is-warning" : ""}`}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                            <strong style={{ fontSize: 13 }}>{gap.label}</strong>
+                            <span className="governance-pill tone-neutral">
+                              {gap.reason === "ausencia_documental"
+                                ? "Ausência documental"
+                                : gap.reason === "falha_extracao"
+                                  ? "Não reconhecido na extração"
+                                  : gap.reason === "divergencia"
+                                    ? "Divergência entre fontes"
+                                    : "Tabela desatualizada"}
+                            </span>
+                          </div>
+                          <small className="small-note">
+                            Analisados: {gap.analyzedDocs.length ? gap.analyzedDocs.join(", ") : "apenas catálogo"} · Sugestão: {gap.suggestedSource}
+                          </small>
+                          <small style={{ fontSize: 12, color: "var(--sc-text)" }}>
+                            <strong>Ação:</strong> {gap.recommendedAction}
+                          </small>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="small-note">Nenhuma lacuna crítica detectada nos documentos analisados.</p>
+                  )}
+                </section>
+              </div>
             )}
 
             {activeTab === "auditoria" && (
@@ -869,6 +1234,34 @@ export default function DossiePage({
                     </div>
                   );
                 })}
+
+                {(dossier.processedDocsMeta?.length ?? 0) > 0 && (
+                  <div className="panel" style={{ padding: 14 }}>
+                    <h3 className="dossier-section-title">
+                      <FileText size={15} /> Documentos processados ({dossier.processedDocsMeta!.length})
+                    </h3>
+                    <div className="dossier-crossref-grid">
+                      {dossier.processedDocsMeta!.map((meta) => (
+                        <div key={meta.id} className="dossier-crossref-row">
+                          <div>
+                            <strong style={{ fontSize: 13 }}>{meta.name}</strong>
+                            <small className="small-note" style={{ display: "block" }}>
+                              Tipo: {meta.docType} · {meta.pageCount} pág(s) · {meta.extractedItemCount} item(ns) · {meta.ocrUsed ? "OCR visual usado" : "Texto PDF"} · Hash {meta.contentHash.slice(0, 8)}
+                            </small>
+                          </div>
+                          <button
+                            type="button"
+                            className="button button-quiet button-small"
+                            disabled={processingBusy}
+                            onClick={() => void processLocalMaterials(true, meta.id)}
+                          >
+                            <RefreshCw size={12} /> Reprocessar
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="panel" style={{ padding: 14, marginTop: 6 }}>
                   <h3 className="dossier-section-title">
