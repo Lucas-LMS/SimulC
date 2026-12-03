@@ -37,6 +37,7 @@ import { CATALOG_REGIONS, classifyRegion } from "../lib/catalogFilters";
 import { matchMaterialToProject } from "../lib/materials";
 import { getImageFromClipboardData, readClipboardImage } from "../lib/clipboard";
 import CurrencyInput from "./CurrencyInput";
+import "../styles/modules.css";
 
 type DiffFilter = "all" | "changed" | "new" | "unchanged" | "other";
 

@@ -63,6 +63,7 @@ import {
 import CurrencyInput from "./CurrencyInput";
 import ProjectVisualBanner from "./ProjectVisualBanner";
 import CatalogMapView from "./CatalogMapView";
+import "../styles/catalog.css";
 
 const LEGACY_REGIONS: PortfolioUnit["region"][] = ["Zona Norte", "Niterói", "Porto/Centro", "Sudoeste/Oeste"];
 const MONTH_NAMES = Array.from({ length: 12 }, (_, i) =>
@@ -456,7 +457,7 @@ export default function CatalogPage({
       ) {
         return;
       }
-      const nextVersion = { ...unit, id: newVersionId, active: true, versionGroupId };
+      const nextVersion = { ...unit, id: newVersionId, active: true, versionGroupId, replacedById: undefined };
       setWorkspace((current) => ({
         ...current,
         portfolio: [
@@ -509,7 +510,7 @@ export default function CatalogPage({
     setWorkspace((current) => ({
       ...current,
       portfolio: current.portfolio.map((item) => {
-        if (item.id === unit.id) return { ...item, active: activating };
+        if (item.id === unit.id) return { ...item, active: activating, ...(activating ? { replacedById: undefined } : {}) };
         if (
           activating &&
           unit.versionGroupId &&

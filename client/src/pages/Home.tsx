@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import type { BrokerProfile, ClientProfile, PrivateMaterialItem, SimulationRecord, SimulationStatus, WorkspaceData } from "../lib/models";
 import {
+  consumeBackupParseWarnings,
   consumeLoadRecoveryWarning,
   downloadBackup,
   loadWorkspace,
@@ -38,6 +39,7 @@ import {
   sanitizeWorkspace,
   saveWorkspace,
 } from "../lib/storage";
+import { clientPriceProfileToSimulation } from "../lib/clientPriceProfile";
 import { duplicateSimulationRecord, makeNewSimulation } from "../lib/simulations";
 import Dashboard from "../components/Dashboard";
 import {
@@ -124,14 +126,14 @@ const brokerInitials = (name: string): string => {
 
 function Logo() {
   return (
-    <div className="brand-lockup" aria-label="Cury Fluxo">
+    <div className="brand-lockup" aria-label="SimulC — Real Estate Intelligence">
       <span className="brand-symbol" aria-hidden="true">
         <span />
         <i />
       </span>
       <span className="brand-wordmark">
-        CURY<span>FLUXO</span>
-        <small>MESA DE SIMULAÇÃO</small>
+        SIMUL<span>C</span>
+        <small>REAL ESTATE INTELLIGENCE</small>
       </span>
     </div>
   );
@@ -273,16 +275,17 @@ function SettingsPage({
     onNotify({ kind: "success", text: "Perfil do corretor atualizado para WhatsApp e propostas." });
   };
 
-  const restoreAutomatic = (backup: AutomaticBackup) => {
+  const restoreAutomatic = async (backup: AutomaticBackup) => {
     try {
       const incoming = sanitizeWorkspace(JSON.parse(backup.workspaceJson));
       if (
         !window.confirm(
-          `Restaurar cópia automática de ${new Date(backup.createdAt).toLocaleString("pt-BR")} e substituir os dados atuais?`,
+          `Restaurar cópia automática de ${new Date(backup.createdAt).toLocaleString("pt-BR")} e substituir os dados atuais? (Uma cópia de segurança do estado atual será salva antes.)`,
         )
       ) {
         return;
       }
+      await saveAutomaticBackup(JSON.stringify(workspace)).catch(() => {});
       onReplaceWorkspace(incoming);
       onNotify({ kind: "success", text: "Cópia automática restaurada neste navegador." });
     } catch {
@@ -296,11 +299,16 @@ function SettingsPage({
     try {
       const incoming = await parseBackupFile(file);
       const proceed = window.confirm(
-        `Este backup tem ${incoming.clients.length} clientes, ${incoming.portfolio.length} unidades e ${incoming.simulations.length} simulações. Substituir os dados atuais deste navegador?`,
+        `Este backup tem ${incoming.clients.length} clientes, ${incoming.portfolio.length} unidades, ${incoming.simulations.length} simulações e ${incoming.documents.length} documentos. Substituir os dados atuais? (Uma cópia de segurança do estado atual será salva antes.)`,
       );
       if (!proceed) return;
+      await saveAutomaticBackup(JSON.stringify(workspace)).catch(() => {});
       onReplaceWorkspace(incoming);
-      onNotify({ kind: "success", text: "Backup JSON restaurado com sucesso." });
+      const warnings = consumeBackupParseWarnings();
+      onNotify({
+        kind: warnings.length ? "info" : "success",
+        text: warnings.length ? `Backup restaurado com avisos: ${warnings[0]}` : "Backup JSON restaurado com sucesso.",
+      });
     } catch (error) {
       onNotify({
         kind: "error",
@@ -526,6 +534,7 @@ export default function Home() {
   const [toast, setToast] = useState<AppToast | null>(null);
   const [projectCovers, setProjectCovers] = useState<Record<string, string>>({});
   const toastTimerRef = useRef<number | null>(null);
+  const skipNextCloudWriteRef = useRef(false);
 
   const reloadProjectCovers = useCallback(() => {
     void listProjectCovers()
@@ -593,6 +602,7 @@ export default function Home() {
     setWorkspace(incoming);
     setActiveClientId("");
     setActiveSimulation(null);
+    window.localStorage.removeItem("simulc-triage-draft-v1");
   }, []);
 
   useEffect(() => {
@@ -609,6 +619,11 @@ export default function Home() {
           setCloudUser(user);
           setCloudError("");
           if (!user) {
+            if (readyTimer !== null) {
+              window.clearTimeout(readyTimer);
+              readyTimer = null;
+            }
+            skipNextCloudWriteRef.current = false;
             setCloudReady(false);
             setCloudStatus("off");
             return;
@@ -622,18 +637,52 @@ export default function Home() {
               if (!active) return;
               const local = workspaceRef.current;
               const hasLocalData =
-                local.clients.length > 0 || local.simulations.length > 0 || local.documents.length > 0;
+                local.clients.length > 0 ||
+                local.simulations.length > 0 ||
+                local.documents.length > 0 ||
+                (local.materials?.length ?? 0) > 0 ||
+                (local.stands?.length ?? 0) > 0 ||
+                (local.faq?.length ?? 0) > 0 ||
+                Boolean(local.brokerProfile?.name);
               const choiceKey = `${CLOUD_CHOICE_KEY}:${user.uid}`;
               const hasChosenCloudSource = window.localStorage.getItem(choiceKey) === "done";
               if (remote) {
-                if (
-                  hasChosenCloudSource ||
+                const latestTs = (w: WorkspaceData): number => {
+                  let max = 0;
+                  const check = (iso?: string) => {
+                    if (!iso) return;
+                    const t = Date.parse(iso);
+                    if (Number.isFinite(t) && t > max) max = t;
+                  };
+                  for (const c of w.clients) check(c.updatedAt);
+                  for (const s of w.simulations) check(s.updatedAt);
+                  for (const d of w.documents) check(d.importedAt);
+                  for (const m of w.materials ?? []) check(m.uploadedAt);
+                  return max;
+                };
+                const localNewer = hasLocalData && latestTs(local) > latestTs(remote);
+                const shouldLoadRemote =
                   !hasLocalData ||
-                  window.confirm(
-                    "Encontramos dados nesta conta Google. Carregar a nuvem e substituir o espaço de trabalho local?",
-                  )
-                ) {
-                  replaceWorkspaceCleanly(remote);
+                  (hasChosenCloudSource &&
+                    (!localNewer ||
+                      window.confirm(
+                        "Este navegador possui alterações locais mais recentes que a nuvem. Carregar a nuvem mesmo assim e substituir as alterações locais?",
+                      ))) ||
+                  (!hasChosenCloudSource &&
+                    window.confirm(
+                      "Encontramos dados nesta conta Google. Carregar a nuvem e substituir o espaço de trabalho local?",
+                    ));
+
+                if (shouldLoadRemote) {
+                  if (hasLocalData) {
+                    await saveAutomaticBackup(JSON.stringify(local)).catch(() => {});
+                  }
+                  const mergedRemote = firebase.mergeRemotePreservingLocalRawText
+                    ? firebase.mergeRemotePreservingLocalRawText(remote, local)
+                    : remote;
+                  skipNextCloudWriteRef.current = true;
+                  replaceWorkspaceCleanly(mergedRemote);
+                  if (readyTimer !== null) window.clearTimeout(readyTimer);
                   readyTimer = window.setTimeout(() => {
                     if (active) setCloudReady(true);
                   }, 250);
@@ -690,7 +739,17 @@ export default function Home() {
   }, [cloudWatchEnabled, replaceWorkspaceCleanly]);
 
   useEffect(() => {
-    if (!cloudUser || !cloudReady) return;
+    if (!cloudUser || !cloudReady) {
+      if (cloudUser && !cloudReady && skipNextCloudWriteRef.current) {
+        // Only consume skipNextCloudWriteRef if we just applied remote; if user edits before 250ms,
+        // keep cloud sync responsive once readyTimer fires by clearing skip only when no local edit occurred.
+      }
+      return;
+    }
+    if (skipNextCloudWriteRef.current) {
+      skipNextCloudWriteRef.current = false;
+      return;
+    }
     let active = true;
     setCloudStatus("syncing");
     const timer = window.setTimeout(() => {
@@ -748,7 +807,13 @@ export default function Home() {
   };
 
   const startSimulation = (clientId = activeClientId, propertyId = workspace.portfolio[0]?.id ?? "") => {
-    const simulation = makeNewSimulation(clientId, propertyId);
+    const client = workspace.clients.find((c) => c.id === clientId);
+    const unit = workspace.portfolio.find((u) => u.id === propertyId);
+    const basePrice = unit?.priceCents ?? unit?.priceLowCents ?? null;
+    const simulation: SimulationRecord = {
+      ...makeNewSimulation(clientId, propertyId),
+      ...(client?.priceProfile ? clientPriceProfileToSimulation(client.priceProfile, basePrice) : {}),
+    };
     setActiveSimulation(simulation);
     setActiveClientId(clientId);
     setPage("simulador");
@@ -800,14 +865,33 @@ export default function Home() {
   };
 
   const updateSimulationStatus = (simulationId: string, status: SimulationStatus) => {
+    const now = new Date().toISOString();
     setWorkspace((current) => ({
       ...current,
       simulations: current.simulations.map((item) =>
-        item.id === simulationId ? { ...item, status, updatedAt: new Date().toISOString() } : item,
+        item.id === simulationId
+          ? {
+              ...item,
+              status,
+              updatedAt: now,
+              origin: status !== "rascunho" ? undefined : item.origin,
+              lossReason: status === "perdida" ? item.lossReason : undefined,
+            }
+          : item,
       ),
     }));
     if (activeSimulation?.id === simulationId) {
-      setActiveSimulation((current) => (current ? { ...current, status } : current));
+      setActiveSimulation((current) =>
+        current
+          ? {
+              ...current,
+              status,
+              updatedAt: now,
+              origin: status !== "rascunho" ? undefined : current.origin,
+              lossReason: status === "perdida" ? current.lossReason : undefined,
+            }
+          : current,
+      );
     }
   };
 
@@ -921,8 +1005,13 @@ export default function Home() {
   };
 
   const disconnectGoogle = () => {
+    const uid = cloudUser?.uid;
     void import("../lib/firebase").then((firebase) => firebase.logoutCloud());
     window.localStorage.removeItem(CLOUD_EVER_CONNECTED_KEY);
+    if (uid) window.localStorage.removeItem(`${CLOUD_CHOICE_KEY}:${uid}`);
+    setCloudWatchEnabled(false);
+    setCloudReady(false);
+    setCloudStatus("off");
     notify({ kind: "info", text: "Conta Google desconectada. Os dados locais continuam neste navegador." });
   };
 
@@ -1001,9 +1090,9 @@ export default function Home() {
             <button className="icon-button mobile-menu" aria-label="Abrir menu" onClick={() => setMobileNav(true)}>
               <Menu size={20} />
             </button>
-            <span className="breadcrumb-root">Cury Fluxo</span>
+            <span className="breadcrumb-root">SimulC</span>
             <ChevronRight size={14} />
-            <span>{pageTitle}</span>
+            <span className="breadcrumb-current">{pageTitle}</span>
           </div>
           <div className="topbar-right">
             {activeClient && (
@@ -1076,9 +1165,18 @@ export default function Home() {
         <div className="main-content">
           <Suspense
             fallback={
-              <div className="panel page-loading-fallback">
-                <LoaderCircle size={20} className="spin" />
-                <span>Carregando tela…</span>
+              <div className="page-stack" aria-busy="true" aria-label="Carregando módulo">
+                <div className="panel page-loading-fallback">
+                  <LoaderCircle size={20} className="spin" />
+                  <span>Carregando módulo…</span>
+                </div>
+                <div className="metric-strip">
+                  <div className="sc-skeleton" style={{ height: 108 }} />
+                  <div className="sc-skeleton" style={{ height: 108 }} />
+                  <div className="sc-skeleton" style={{ height: 108 }} />
+                  <div className="sc-skeleton" style={{ height: 108 }} />
+                </div>
+                <div className="sc-skeleton" style={{ height: 260 }} />
               </div>
             }
           >
@@ -1098,15 +1196,29 @@ export default function Home() {
             {page === "triagem" && (
               <TriagePage
                 workspace={workspace}
+                activeClient={activeClient}
                 onCreateClient={(client) => {
-                  setWorkspace((current) => ({ ...current, clients: [client, ...current.clients] }));
+                  updateClient(client);
+                  setActiveClientId(client.id);
+                }}
+                onUpdateClient={(client) => {
+                  updateClient(client);
                   setActiveClientId(client.id);
                 }}
                 onSaveSimulationAndOpen={(simulation, client) => {
                   if (client) {
-                    setWorkspace((current) => ({ ...current, clients: [client, ...current.clients] }));
+                    updateClient(client);
                     setActiveClientId(client.id);
                   }
+                  setWorkspace((current) => {
+                    const exists = current.simulations.some((s) => s.id === simulation.id);
+                    return {
+                      ...current,
+                      simulations: exists
+                        ? current.simulations.map((s) => (s.id === simulation.id ? simulation : s))
+                        : [simulation, ...current.simulations],
+                    };
+                  });
                   setActiveSimulation(simulation);
                   setPage("simulador");
                 }}
@@ -1210,7 +1322,7 @@ export default function Home() {
 
         <footer className="app-footer">
           <span>
-            CURY FLUXO <i>·</i> Ferramenta de apoio à simulação
+            SIMULC <i>·</i> Real Estate Intelligence
           </span>
           <span>Base de catálogo: referência fornecida em nov/2026</span>
         </footer>

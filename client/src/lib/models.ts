@@ -1,5 +1,12 @@
 import type { PortfolioUnit } from "../data/portfolio";
 
+export interface ClientContactEntry {
+  id: string;
+  date: string;
+  channel: "whatsapp" | "ligacao" | "visita" | "simulacao" | "outro";
+  summary: string;
+}
+
 export interface ClientProfile {
   id: string;
   name: string;
@@ -24,6 +31,9 @@ export interface ClientProfile {
   };
   notes: string;
   updatedAt: string;
+  followUpDate?: string;
+  leadSource?: string;
+  contactHistory?: ClientContactEntry[];
   priceProfile?: ClientPriceProfile;
 }
 
@@ -61,12 +71,22 @@ export interface AnnualPayment extends PaymentDate {
 
 export type SimulationStatus = "rascunho" | "enviada" | "negociacao" | "pasta" | "fechada" | "perdida";
 
+export type BankConditionStatus =
+  | "pending"
+  | "proportional_estimate"
+  | "gpm_transcribed"
+  | "manual_override"
+  | "bank_confirmed";
+
 export interface SimulationRecord {
   id: string;
   createdAt: string;
   updatedAt: string;
   status?: SimulationStatus;
   nextStep?: string;
+  followUpDate?: string;
+  lossReason?: string;
+  bankConditionStatus?: BankConditionStatus;
   clientId: string;
   propertyId: string;
   comparisonGroupId?: string | null;

@@ -32,7 +32,9 @@ import { normalizeSimulationStatus, SIMULATION_STATUS_META } from "../lib/insigh
 import CurrencyInput from "./CurrencyInput";
 import { parseTableFile } from "../lib/importFiles";
 import { parseGpmText } from "../lib/gpm";
+import { formatWhatsappHref } from "../lib/whatsapp";
 import { getImageFromClipboardData, readClipboardImage } from "../lib/clipboard";
+import "../styles/modules.css";
 
 interface Props {
   workspace: WorkspaceData;
@@ -43,7 +45,7 @@ interface Props {
   onNotify?: (toast: AppToast) => void;
 }
 
-type WalletFilter = "all" | "with-price" | "no-sim" | "with-fgts";
+type WalletFilter = "all" | "with-price" | "no-sim" | "with-fgts" | "stale";
 type ProfileTab = "triagem" | "financeiro" | "preferencias" | "simulacoes";
 
 const blankClient = (): ClientProfile => ({
@@ -83,13 +85,11 @@ const blankPriceProfile = (): ClientPriceProfile => ({
   updatedAt: new Date().toISOString(),
 });
 
-const normalizePhone = (phone: string) => phone.replace(/\D/g, "");
+const normalizePhone = (phone: string) => phone.replace(/\D/g, "").replace(/^0+/, "");
 
 const whatsappHref = (phone: string, name: string): string => {
-  const digits = normalizePhone(phone);
-  const full = digits.startsWith("55") ? digits : `55${digits}`;
   const greeting = name ? `Olá, ${name.split(" ")[0]}!` : "Olá!";
-  return `https://wa.me/${full}?text=${encodeURIComponent(greeting)}`;
+  return formatWhatsappHref(phone, greeting);
 };
 
 const indicativeIncomeBand = (incomeCents: number | null): string | null => {
@@ -145,6 +145,9 @@ export default function ClientsPage({
   const priceFileRef = useRef<HTMLInputElement>(null);
   const [priceImportBusy, setPriceImportBusy] = useState(false);
   const [priceImportNotice, setPriceImportNotice] = useState("");
+  const [contactChannel, setContactChannel] = useState<"whatsapp" | "ligacao" | "visita" | "simulacao" | "outro">("whatsapp");
+  const [contactSummary, setContactSummary] = useState("");
+  const [showAllContacts, setShowAllContacts] = useState(false);
 
   const simCountByClientId = useMemo(() => {
     const map = new Map<string, number>();
@@ -164,12 +167,17 @@ export default function ClientsPage({
       if (walletFilter === "with-price") return Boolean(client.priceProfile?.financingAmountCents);
       if (walletFilter === "no-sim") return (simCountByClientId.get(client.id) ?? 0) === 0;
       if (walletFilter === "with-fgts") return (client.fgtsBalanceCents ?? 0) > 0;
+      if (walletFilter === "stale") {
+        const ts = Date.parse(client.updatedAt);
+        return Number.isFinite(ts) && Date.now() - ts >= 7 * 86400000;
+      }
       return true;
     });
   }, [workspace.clients, search, walletFilter, simCountByClientId]);
 
   const selected = workspace.clients.find((client) => client.id === selectedId);
-  const form = draft ?? selected ?? blankClient();
+  const fallbackBlank = useMemo(() => blankClient(), [selectedId]);
+  const form = draft ?? selected ?? fallbackBlank;
   const leadRecommendations = useMemo(() => (leadReview ? recommendUnitsForLead(leadReview, workspace.portfolio) : []), [leadReview, workspace.portfolio]);
   const duplicateLead =
     leadReview && normalizePhone(leadReview.phone).length >= 8
@@ -273,12 +281,18 @@ export default function ClientsPage({
     setDraft(next);
     setProfileTab("triagem");
     setSavedNotice(false);
+    setContactSummary("");
+    setPriceImportNotice("");
+    setShowAllContacts(false);
   };
   const open = (client: ClientProfile) => {
     setSelectedId(client.id);
     setDraft(client);
     setProfileTab("triagem");
     setSavedNotice(false);
+    setContactSummary("");
+    setPriceImportNotice("");
+    setShowAllContacts(false);
   };
   const save = () => {
     if (!form.name.trim()) return;
@@ -653,6 +667,7 @@ export default function ClientsPage({
                 ["with-price", "Com PRICE"],
                 ["no-sim", "Sem proposta"],
                 ["with-fgts", "Com FGTS"],
+                ["stale", "Parados ≥7d"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -672,6 +687,10 @@ export default function ClientsPage({
                 const simsCount = simCountByClientId.get(client.id) ?? 0;
                 const hasPrice = Boolean(client.priceProfile?.financingAmountCents);
                 const hasFgts = (client.fgtsBalanceCents ?? 0) > 0;
+                const updatedTs = Date.parse(client.updatedAt);
+                const isStale = Number.isFinite(updatedTs) && Date.now() - updatedTs >= 7 * 86400000;
+                const todayIso = new Date().toISOString().slice(0, 10);
+                const followOverdue = Boolean(client.followUpDate && client.followUpDate <= todayIso);
                 return (
                   <div key={client.id} className={`client-row-wrap ${form.id === client.id ? "selected" : ""}`}>
                     <button className="client-row" onClick={() => open(client)}>
@@ -685,6 +704,16 @@ export default function ClientsPage({
                           {hasPrice && <span className="client-tag tag-price">PRICE</span>}
                           {hasFgts && <span className="client-tag tag-fgts">FGTS</span>}
                           {simsCount > 0 && <span className="client-tag">{simsCount} sim.</span>}
+                          {followOverdue && (
+                            <span className="client-tag" style={{ background: "var(--sc-danger-soft)", color: "var(--sc-danger)" }}>
+                              Retorno
+                            </span>
+                          )}
+                          {!followOverdue && isStale && (
+                            <span className="client-tag" style={{ background: "var(--sc-warning-soft)", color: "var(--sc-warning)" }}>
+                              Parado ≥7d
+                            </span>
+                          )}
                         </span>
                       </span>
                       <span className="client-income">
@@ -871,6 +900,22 @@ export default function ClientsPage({
                   <option value="no">Não</option>
                 </select>
               </label>
+              <label className="form-field">
+                <span>Próximo retorno (follow-up)</span>
+                <input
+                  type="date"
+                  value={form.followUpDate ?? ""}
+                  onChange={(event) => update({ followUpDate: event.target.value || undefined })}
+                />
+              </label>
+              <label className="form-field">
+                <span>Origem do lead</span>
+                <input
+                  value={form.leadSource ?? ""}
+                  onChange={(event) => update({ leadSource: event.target.value || undefined })}
+                  placeholder="Ex.: Indicação, Stand, Instagram, Roleta"
+                />
+              </label>
               <label className="form-field span-2">
                 <span>Observações / restrições informadas</span>
                 <textarea
@@ -880,6 +925,104 @@ export default function ClientsPage({
                   placeholder="Ex.: cliente pediu cenário para maio/2029; anotar apenas fatos informados."
                 />
               </label>
+              <div className="form-field span-2">
+                <span>Linha do tempo de atendimento ({form.contactHistory?.length ?? 0})</span>
+                <div className="select-with-action" style={{ flexWrap: "wrap", gap: 8 }}>
+                  <select
+                    aria-label="Canal do atendimento"
+                    value={contactChannel}
+                    onChange={(e) => setContactChannel(e.target.value as typeof contactChannel)}
+                    style={{ maxWidth: 145 }}
+                  >
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="ligacao">Ligação</option>
+                    <option value="visita">Visita / Stand</option>
+                    <option value="simulacao">Simulação</option>
+                    <option value="outro">Outro</option>
+                  </select>
+                  <input
+                    value={contactSummary}
+                    onChange={(e) => setContactSummary(e.target.value)}
+                    placeholder="Registrar interação (ex.: Enviado fluxo 2Q Porto Maravilha)…"
+                    style={{ flex: "1 1 200px" }}
+                  />
+                  <button
+                    type="button"
+                    className="button button-quiet button-small"
+                    disabled={!contactSummary.trim()}
+                    onClick={() => {
+                      const now = new Date().toISOString();
+                      const entry = {
+                        id: createId("contact"),
+                        date: now,
+                        channel: contactChannel,
+                        summary: contactSummary.trim(),
+                      };
+                      const nextHistory = [entry, ...(form.contactHistory ?? [])].slice(0, 50);
+                      update({ contactHistory: nextHistory });
+                      if (selected) {
+                        setWorkspace((current) => ({
+                          ...current,
+                          clients: current.clients.map((c) =>
+                            c.id === selected.id ? { ...c, contactHistory: nextHistory, updatedAt: now } : c,
+                          ),
+                        }));
+                        onNotify?.({ kind: "success", text: "Interação registrada na linha do tempo." });
+                      }
+                      setContactSummary("");
+                    }}
+                  >
+                    Registrar
+                  </button>
+                </div>
+                {(form.contactHistory?.length ?? 0) > 0 && (
+                  <>
+                    <div className="contact-timeline-list" style={{ marginTop: 8 }}>
+                      {(showAllContacts ? form.contactHistory! : form.contactHistory!.slice(0, 8)).map((entry) => (
+                        <div key={entry.id} className="contact-timeline-row">
+                          <span className="governance-pill tone-neutral contact-channel-pill">
+                            {entry.channel}
+                          </span>
+                          <div className="contact-timeline-body">
+                            <strong>{entry.summary}</strong>
+                            <small>{new Date(entry.date).toLocaleString("pt-BR")}</small>
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-button danger-quiet"
+                            aria-label="Remover registro"
+                            title="Remover registro"
+                            onClick={() => {
+                              const nextHistory = (form.contactHistory ?? []).filter((e) => e.id !== entry.id);
+                              update({ contactHistory: nextHistory });
+                              if (selected) {
+                                setWorkspace((current) => ({
+                                  ...current,
+                                  clients: current.clients.map((c) =>
+                                    c.id === selected.id ? { ...c, contactHistory: nextHistory, updatedAt: new Date().toISOString() } : c,
+                                  ),
+                                }));
+                              }
+                            }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    {form.contactHistory!.length > 8 && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        style={{ marginTop: 6 }}
+                        onClick={() => setShowAllContacts((v) => !v)}
+                      >
+                        {showAllContacts ? "Mostrar menos" : `Ver todos os ${form.contactHistory!.length} registros`}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           )}
 
@@ -1037,6 +1180,7 @@ export default function ClientsPage({
                   )}
                 </div>
                 <div className="form-grid profile-price-grid">
+                  <div className="profile-price-group-label">Valores de referência</div>
                   <MoneyInput
                     label="Preço-base da simulação PRICE"
                     value={form.priceProfile?.priceReferenceCents ?? null}
@@ -1053,6 +1197,7 @@ export default function ClientsPage({
                     value={form.priceProfile?.gpmReportedFirstPriceInstallmentCents ?? form.priceProfile?.firstPriceInstallmentCents ?? null}
                     onChange={(value) => updatePriceProfile({ firstPriceInstallmentCents: value, gpmReportedFirstPriceInstallmentCents: value })}
                   />
+                  <div className="profile-price-group-label">Condições &amp; origem</div>
                   <label className="form-field">
                     <span>Prazo informado</span>
                     <div className="unit-control">
@@ -1145,7 +1290,11 @@ export default function ClientsPage({
                   </button>
                 </div>
                 {priceImportNotice && (
-                  <div className={`inline-status ${priceImportNotice.startsWith("Não") ? "error-status" : ""}`}>
+                  <div
+                    className={`inline-status ${
+                      /^(não|erro|arquivo|formato|o navegador)/i.test(priceImportNotice.trim()) ? "error-status" : ""
+                    }`}
+                  >
                     {priceImportNotice}
                   </div>
                 )}

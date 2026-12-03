@@ -37,6 +37,7 @@ import {
   type StoredMaterialEntry,
 } from "../lib/fileStore";
 import { createId } from "../lib/storage";
+import "../styles/modules.css";
 
 interface Props {
   workspace: WorkspaceData;

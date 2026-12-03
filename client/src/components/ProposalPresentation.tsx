@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Building2, CalendarDays, Eye, EyeOff, MapPin, Printer, ShieldCheck, X } from "lucide-react";
 import type { BrokerProfile, ClientProfile, PaymentDate } from "../lib/models";
-import type { FullCalculation } from "../lib/calculator";
+import type { FlowScenario, FullCalculation } from "../lib/calculator";
 import type { PortfolioUnit } from "../data/portfolio";
 import type { DocumentationEstimate } from "../lib/insights";
 import { formatBRL, formatNumber } from "../lib/money";
 import { monthLabelCapitalized } from "../lib/schedule";
 import { CashflowTimelineChart, IncomeCommitmentGauge, PriceCompositionBar } from "./SimulationCharts";
+import "../styles/simulator.css";
 
 interface Props {
   open: boolean;
@@ -78,6 +79,26 @@ export default function ProposalPresentation({
   const showCaixa = mode !== "direta" && Boolean(calculation.robust);
   const showDirect = mode !== "caixa" && calculation.directVisible && Boolean(calculation.directRobust);
   const primaryScenario = showCaixa ? calculation.robust : calculation.directRobust;
+
+  const effectiveMonthlyCents = (scenario: FlowScenario): number | null =>
+    scenario.monthlyCount === 1
+      ? (scenario.finalMonthlyCents ?? scenario.regularMonthlyCents)
+      : scenario.regularMonthlyCents;
+
+  const formatMinimumNote = (scenario: FlowScenario): string => {
+    const parts = [`Ato ${formatBRL(scenario.actCents)}`];
+    if (scenario.monthlyCount && scenario.monthlyCount > 0) {
+      parts.push(`${scenario.monthlyCount}× ${formatBRL(effectiveMonthlyCents(scenario))}`);
+    }
+    if (scenario.annualPayments.length) {
+      const annualText = scenario.annualPayments
+        .map((p) => `${p.year}: ${formatBRL(p.amountCents)}`)
+        .join(" · ");
+      parts.push(`${scenario.annualPayments.length} anual(is) (${annualText})`);
+    }
+    const base = parts.join(" + ");
+    return scenario.monthlyCount === 0 ? `${base} · sem mensais até as chaves` : base;
+  };
 
   const annualSum = (primaryScenario?.annualPayments ?? []).reduce((s, p) => s + (p.amountCents ?? 0), 0);
   const monthlySum =
@@ -231,11 +252,23 @@ export default function ProposalPresentation({
                   </dd>
                 </div>
                 <div>
-                  <dt>{calculation.robust.monthlyCount ?? 0} mensais até as chaves</dt>
+                  <dt>
+                    {calculation.robust.monthlyCount === 0
+                      ? "Mensais até as chaves"
+                      : calculation.robust.monthlyCount === 1
+                        ? "1 mensal até as chaves"
+                        : `${calculation.robust.monthlyCount ?? 0} mensais até as chaves`}
+                  </dt>
                   <dd>
-                    <strong>{formatBRL(calculation.robust.regularMonthlyCents)}</strong>
-                    {!hideIncome && calculation.robust.monthlyIncomePercent !== null && (
-                      <small>{formatNumber(calculation.robust.monthlyIncomePercent, 1)}% da renda</small>
+                    {calculation.robust.monthlyCount === 0 ? (
+                      <strong>Sem mensais até as chaves</strong>
+                    ) : (
+                      <>
+                        <strong>{formatBRL(effectiveMonthlyCents(calculation.robust))}</strong>
+                        {!hideIncome && calculation.robust.monthlyIncomePercent !== null && (
+                          <small>{formatNumber(calculation.robust.monthlyIncomePercent, 1)}% da renda</small>
+                        )}
+                      </>
                     )}
                   </dd>
                 </div>
@@ -272,8 +305,7 @@ export default function ProposalPresentation({
               </dl>
               {calculation.minimum?.canCalculate && (
                 <div className="presentation-min-note">
-                  <strong>Comparativo Ato Mínimo (2,5%):</strong> Ato {formatBRL(calculation.minimum.actCents)} +{" "}
-                  {calculation.minimum.monthlyCount ?? 0}× {formatBRL(calculation.minimum.regularMonthlyCents)}
+                  <strong>Comparativo Ato Mínimo (2,5%):</strong> {formatMinimumNote(calculation.minimum)}
                 </div>
               )}
             </div>
@@ -293,11 +325,38 @@ export default function ProposalPresentation({
                   </dd>
                 </div>
                 <div>
-                  <dt>{calculation.directRobust.monthlyCount ?? 0} mensais pré-chaves</dt>
+                  <dt>
+                    {calculation.directRobust.monthlyCount === 0
+                      ? "Mensais pré-chaves"
+                      : calculation.directRobust.monthlyCount === 1
+                        ? "1 mensal pré-chaves"
+                        : `${calculation.directRobust.monthlyCount ?? 0} mensais pré-chaves`}
+                  </dt>
                   <dd>
-                    <strong>{formatBRL(calculation.directRobust.regularMonthlyCents)}</strong>
+                    {calculation.directRobust.monthlyCount === 0 ? (
+                      <strong>Sem mensais até as chaves</strong>
+                    ) : (
+                      <>
+                        <strong>{formatBRL(effectiveMonthlyCents(calculation.directRobust))}</strong>
+                        {!hideIncome && calculation.directRobust.monthlyIncomePercent !== null && (
+                          <small>{formatNumber(calculation.directRobust.monthlyIncomePercent, 1)}% da renda</small>
+                        )}
+                      </>
+                    )}
                   </dd>
                 </div>
+                {calculation.directRobust.annualPayments.length > 0 && (
+                  <div>
+                    <dt>{calculation.directRobust.annualPayments.length} intermediária(s) anual(is)</dt>
+                    <dd>
+                      <strong>
+                        {calculation.directRobust.annualPayments
+                          .map((p) => `${p.year}: ${formatBRL(p.amountCents)}`)
+                          .join(" · ")}
+                      </strong>
+                    </dd>
+                  </div>
+                )}
                 <div>
                   <dt>Total pré-chaves ({formatNumber(calculation.directPrePercent, 1)}%)</dt>
                   <dd>

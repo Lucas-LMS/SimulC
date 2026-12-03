@@ -14,6 +14,9 @@ export const makeNewSimulation = (
   id: createId("sim"),
   createdAt: new Date().toISOString(),
   updatedAt: new Date().toISOString(),
+  status: "rascunho",
+  nextStep: "",
+  bankConditionStatus: "pending",
   clientId,
   propertyId,
   comparisonGroupId: comparisonGroupId ?? null,
@@ -25,6 +28,7 @@ export const makeNewSimulation = (
   gpmReportedPriceReferenceCents: null,
   financingManualOverride: false,
   firstPriceInstallmentCents: null,
+  gpmReportedFirstPriceInstallmentCents: null,
   financingTermMonths: null,
   financingLine: "",
   financingSystem: "PRICE",
@@ -55,13 +59,20 @@ export const duplicateSimulationRecord = (source: SimulationRecord): SimulationR
     id: createId("sim"),
     createdAt: now,
     updatedAt: now,
+    status: "rascunho",
+    nextStep: "",
+    lossReason: undefined,
+    followUpDate: undefined,
     origin: undefined,
+    recommendation: undefined,
+    actDate: { ...source.actDate },
+    deliveryOverride: source.deliveryOverride ? { ...source.deliveryOverride } : null,
     manualAmounts: {
       ...source.manualAmounts,
-      caixaAnnualCents: source.manualAmounts.caixaAnnualCents
+      caixaAnnualCents: source.manualAmounts?.caixaAnnualCents
         ? { ...source.manualAmounts.caixaAnnualCents }
         : undefined,
-      directAnnualCents: source.manualAmounts.directAnnualCents
+      directAnnualCents: source.manualAmounts?.directAnnualCents
         ? { ...source.manualAmounts.directAnnualCents }
         : undefined,
     },

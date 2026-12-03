@@ -6,6 +6,7 @@ import {
   Building2,
   Calculator,
   CheckCircle2,
+  ClipboardList,
   Clock3,
   Copy,
   FileEdit,
@@ -13,7 +14,6 @@ import {
   FileSpreadsheet,
   FolderCheck,
   Info,
-  Landmark,
   MessageSquare,
   Plus,
   Search,
@@ -34,6 +34,7 @@ import {
 import { summarizeCatalogGovernance } from "../lib/catalogGovernance";
 import { isParkingOnlyUnit, isUnitPromotional, unitBasePrice, unitPricePerM2Cents } from "../lib/catalogGroups";
 import { formatBRL } from "../lib/money";
+import { formatWhatsappHref } from "../lib/whatsapp";
 
 interface Props {
   workspace: WorkspaceData;
@@ -56,13 +57,7 @@ const daysSince = (iso: string): number => {
   return Math.max(0, Math.floor((Date.now() - ts) / 86400000));
 };
 
-const whatsappLink = (phone: string, text: string): string => {
-  const digits = phone.replace(/\D/g, "");
-  const normalized = digits ? (digits.startsWith("55") ? digits : `55${digits}`) : "";
-  return normalized
-    ? `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`
-    : `https://wa.me/?text=${encodeURIComponent(text)}`;
-};
+const whatsappLink = (phone: string, text: string): string => formatWhatsappHref(phone, text);
 
 export default function Dashboard({
   workspace,
@@ -137,12 +132,18 @@ export default function Dashboard({
       if (st === "fechada") closedVgvCents += price;
     }
 
+    const sentOrFurther =
+      statusCounts.enviada + statusCounts.negociacao + statusCounts.pasta + statusCounts.fechada + statusCounts.perdida;
+    const winRatePct = sentOrFurther > 0 ? Math.round((statusCounts.fechada / sentOrFurther) * 100) : 0;
+
     return {
       activeVgvCents,
       sentVgvCents,
       closedVgvCents,
       avgTicketCents: pricedCount > 0 ? Math.round(totalPricedCents / pricedCount) : 0,
       inProgressCount: statusCounts.enviada + statusCounts.negociacao + statusCounts.pasta,
+      winRatePct,
+      sentOrFurther,
     };
   }, [manualSimulations, unitById, statusCounts]);
 
@@ -151,21 +152,30 @@ export default function Dashboard({
       .filter((sim) => {
         const st = normalizeSimulationStatus(sim.status);
         if (st === "fechada" || st === "perdida") return false;
-        return Boolean(sim.nextStep?.trim()) || daysSince(sim.updatedAt) >= 3;
+        const client = clientById.get(sim.clientId);
+        return Boolean(sim.followUpDate || client?.followUpDate || sim.nextStep?.trim() || daysSince(sim.updatedAt) >= 3);
       })
       .sort((a, b) => {
+        const aDate = a.followUpDate || clientById.get(a.clientId)?.followUpDate || "9999-12-31";
+        const bDate = b.followUpDate || clientById.get(b.clientId)?.followUpDate || "9999-12-31";
+        if (aDate !== bDate) return aDate.localeCompare(bDate);
         const aHasStep = a.nextStep?.trim() ? 0 : 1;
         const bHasStep = b.nextStep?.trim() ? 0 : 1;
         if (aHasStep !== bHasStep) return aHasStep - bHasStep;
         return a.updatedAt.localeCompare(b.updatedAt);
       })
       .slice(0, 4);
-  }, [manualSimulations]);
+  }, [manualSimulations, clientById]);
 
   const clientsWithoutSimulation = useMemo(() => {
-    const withSim = new Set(workspace.simulations.map((s) => s.clientId).filter(Boolean));
-    return workspace.clients.filter((c) => !withSim.has(c.id)).slice(0, 4);
-  }, [workspace.clients, workspace.simulations]);
+    const withSim = new Set(manualSimulations.map((s) => s.clientId).filter(Boolean));
+    return workspace.clients.filter((c) => !withSim.has(c.id));
+  }, [workspace.clients, manualSimulations]);
+
+  const staleClientsCount = useMemo(
+    () => workspace.clients.filter((c) => daysSince(c.updatedAt) >= 7).length,
+    [workspace.clients],
+  );
 
   const filteredSimulations = useMemo(() => {
     const term = simSearch.trim().toLocaleLowerCase("pt-BR");
@@ -261,6 +271,9 @@ export default function Dashboard({
             <button className="button button-light" onClick={onNewSimulation}>
               <Plus size={17} /> Nova simulação
             </button>
+            <button className="button button-welcome-ghost" onClick={() => onNavigate("triagem")}>
+              <ClipboardList size={15} /> Triagem guiada
+            </button>
             <button className="button button-welcome-ghost" onClick={() => onNavigate("catalogo")}>
               <Building2 size={15} /> Empreendimentos
             </button>
@@ -297,7 +310,12 @@ export default function Dashboard({
             </div>
           </div>
           <div className="welcome-pipeline-foot">
-            <span>CONTAS CLARAS · DECISÕES SEGURAS</span>
+            <span>
+              {pipelineMetrics.sentOrFurther > 0
+                ? `CONVERSÃO ${pipelineMetrics.winRatePct}% (${statusCounts.fechada}/${pipelineMetrics.sentOrFurther})`
+                : "CONTAS CLARAS · DECISÕES SEGURAS"}
+              {staleClientsCount > 0 ? ` · ${staleClientsCount} LEAD(S) PARADO(S) ≥7D` : ""}
+            </span>
           </div>
         </div>
       </section>
@@ -622,10 +640,26 @@ export default function Dashboard({
                   const age = daysSince(sim.updatedAt);
                   const unit = unitById.get(sim.propertyId);
                   const waText = `Olá${client?.name ? `, ${client.name.split(" ")[0]}` : ""}! Passando para saber se conseguiu analisar a simulação do ${unit?.project ?? "empreendimento"}. Posso ajustar ato ou prazo se precisar!`;
+                  const followDate = sim.followUpDate || client?.followUpDate;
+                  const todayIso = new Date().toISOString().slice(0, 10);
+                  const followBadge = followDate
+                    ? followDate < todayIso
+                      ? { label: `Vencido ${followDate.split("-").reverse().join("/")}`, tone: "danger" }
+                      : followDate === todayIso
+                        ? { label: "Retorno hoje", tone: "warning" }
+                        : { label: `Agendado ${followDate.split("-").reverse().join("/")}`, tone: "ok" }
+                    : null;
                   return (
                     <div key={sim.id} className="followup-row">
                       <button type="button" className="followup-main" onClick={() => onLoadSimulation(sim)}>
-                        <strong>{clientName(sim.clientId)}</strong>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <strong>{clientName(sim.clientId)}</strong>
+                          {followBadge && (
+                            <span className={`governance-pill tone-${followBadge.tone}`} style={{ fontSize: 10, padding: "1px 6px" }}>
+                              {followBadge.label}
+                            </span>
+                          )}
+                        </div>
                         <span>{propertyLabel(sim.propertyId)}</span>
                         <small>
                           {sim.nextStep?.trim() ? sim.nextStep : `Sem atualização há ${age} dia(s)`}
@@ -662,7 +696,7 @@ export default function Dashboard({
                 </div>
               </div>
               <div className="followup-list">
-                {clientsWithoutSimulation.map((c) => (
+                {clientsWithoutSimulation.slice(0, 4).map((c) => (
                   <button
                     key={c.id}
                     type="button"
@@ -694,7 +728,7 @@ export default function Dashboard({
               Os empreendimentos e valores iniciais têm referência de nov/2026. Disponibilidade, tabela e cronograma
               precisam ser confirmados no espelho oficial.
             </p>
-            {catalogHealth.attentionCount > 0 && (
+            {(catalogHealth.attentionCount > 0 || catalogHealth.unverifiedCount > 0) && (
               <div className="catalog-health-pills">
                 {catalogHealth.expiredCount > 0 && (
                   <span className="governance-pill tone-danger">{catalogHealth.expiredCount} vencida(s)</span>
@@ -705,6 +739,11 @@ export default function Dashboard({
                 {catalogHealth.deliveryPendingCount > 0 && (
                   <span className="governance-pill tone-warning">
                     {catalogHealth.deliveryPendingCount} entrega(s) a confirmar
+                  </span>
+                )}
+                {catalogHealth.unverifiedCount > 0 && (
+                  <span className="governance-pill tone-neutral">
+                    {catalogHealth.unverifiedCount} sem validade
                   </span>
                 )}
               </div>

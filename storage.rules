@@ -4,21 +4,23 @@ service firebase.storage {
     match /users/{userId}/materials/{category}/{fileName} {
       allow read: if request.auth != null
         && request.auth.uid == userId
-        && category in ['books', 'masterplans', 'tabelas', 'outros'];
+        && category in ['books', 'masterplans', 'tabelas', 'videos', 'outros'];
 
       allow create, update: if request.auth != null
         && request.auth.uid == userId
-        && category in ['books', 'masterplans', 'tabelas', 'outros']
+        && category in ['books', 'masterplans', 'tabelas', 'videos', 'outros']
         && request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 55 * 1024 * 1024
         && (
           request.resource.contentType == 'application/pdf'
           || request.resource.contentType.matches('image/(jpeg|png|webp)')
+          || (category == 'videos' && request.resource.contentType.matches('video/(mp4|webm|quicktime)'))
         );
 
       allow delete: if request.auth != null
         && request.auth.uid == userId
-        && category in ['books', 'masterplans', 'tabelas', 'outros'];
+        && category in ['books', 'masterplans', 'tabelas', 'videos', 'outros'];
     }
 
     match /{allPaths=**} {

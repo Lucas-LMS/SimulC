@@ -21,10 +21,12 @@ export const firebaseAuth = app ? getAuth(app) : null;
 const firestore = app ? getFirestore(app) : null;
 const storage = app ? getStorage(app) : null;
 
-const MAX_DOC_RAW_TEXT_CHARS = 12_000;
-const MAX_CLOUD_BYTES = 900_000;
+export const MAX_DOC_RAW_TEXT_CHARS = 12_000;
+export const MAX_CLOUD_BYTES = 820_000;
+const CLOUD_TRUNCATION_SUFFIX = "\n[...texto truncado na sincronização na nuvem]";
 const MAX_PRIVATE_MATERIAL_BYTES = 55 * 1024 * 1024;
-const ALLOWED_MATERIAL_MIMES = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
+const ALLOWED_DOCUMENT_IMAGE_MIMES = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
+const ALLOWED_VIDEO_MIMES = new Set(["video/mp4", "video/webm", "video/quicktime"]);
 
 export const watchCloudAuth = (callback: (user: User | null) => void) =>
   firebaseAuth ? onAuthStateChanged(firebaseAuth, callback) : () => undefined;
@@ -38,35 +40,106 @@ export const logoutCloud = async () => {
   if (firebaseAuth) await signOut(firebaseAuth);
 };
 
-export const readCloudWorkspace = async (uid: string): Promise<WorkspaceData | null> => {
+export interface CloudWorkspaceResult {
+  workspace: WorkspaceData;
+  updatedAt: string | null;
+}
+
+const stripUndefined = <T>(value: T): T => {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) {
+        cleaned[key] = stripUndefined(entry);
+      }
+    }
+    return cleaned as T;
+  }
+  return value;
+};
+
+export const readCloudWorkspaceWithMeta = async (uid: string): Promise<CloudWorkspaceResult | null> => {
   if (!firestore) return null;
   const snapshot = await getDoc(doc(firestore, "users", uid, "workspaces", "main"));
   if (!snapshot.exists()) return null;
-  return sanitizeWorkspace(snapshot.data().workspace);
+  const data = snapshot.data();
+  return {
+    workspace: sanitizeWorkspace(data?.workspace),
+    updatedAt: typeof data?.updatedAt === "string" ? data.updatedAt : null,
+  };
+};
+
+export const readCloudWorkspace = async (uid: string): Promise<WorkspaceData | null> => {
+  const result = await readCloudWorkspaceWithMeta(uid);
+  return result ? result.workspace : null;
+};
+
+export const mergeRemotePreservingLocalRawText = (
+  remote: WorkspaceData,
+  local: WorkspaceData,
+): WorkspaceData => {
+  if (!remote.documents.length || !local.documents.length) return remote;
+  const localById = new Map(local.documents.map((item) => [item.id, item]));
+  let changed = false;
+
+  const documents = remote.documents.map((remoteDoc) => {
+    const localDoc = localById.get(remoteDoc.id);
+    if (!localDoc || localDoc.importedAt !== remoteDoc.importedAt) return remoteDoc;
+    const hasTruncationSuffix = remoteDoc.rawText.endsWith(CLOUD_TRUNCATION_SUFFIX);
+    const remotePrefix = hasTruncationSuffix
+      ? remoteDoc.rawText.slice(0, -CLOUD_TRUNCATION_SUFFIX.length)
+      : remoteDoc.rawText;
+    const remoteLooksTruncated = hasTruncationSuffix || remoteDoc.rawText.length >= MAX_DOC_RAW_TEXT_CHARS;
+    if (
+      remoteLooksTruncated &&
+      !localDoc.rawText.endsWith(CLOUD_TRUNCATION_SUFFIX) &&
+      localDoc.rawText.length > remotePrefix.length
+    ) {
+      changed = true;
+      return { ...remoteDoc, rawText: localDoc.rawText };
+    }
+    return remoteDoc;
+  });
+
+  return changed ? { ...remote, documents } : remote;
 };
 
 const prepareWorkspaceForCloud = (workspace: WorkspaceData): WorkspaceData => ({
   ...workspace,
   documents: workspace.documents.map((item) =>
     item.rawText.length > MAX_DOC_RAW_TEXT_CHARS
-      ? { ...item, rawText: `${item.rawText.slice(0, MAX_DOC_RAW_TEXT_CHARS)}\n[...texto truncado na sincronização na nuvem]` }
+      ? { ...item, rawText: `${item.rawText.slice(0, MAX_DOC_RAW_TEXT_CHARS)}${CLOUD_TRUNCATION_SUFFIX}` }
       : item,
   ),
 });
 
-export const writeCloudWorkspace = async (uid: string, workspace: WorkspaceData) => {
-  if (!firestore) throw new Error("Firebase não configurado.");
+export const buildCloudWorkspaceEnvelope = (
+  workspace: WorkspaceData,
+  updatedAt = new Date().toISOString(),
+): { workspace: WorkspaceData; updatedAt: string } => {
   const payload = prepareWorkspaceForCloud(workspace);
-  const bytes = new TextEncoder().encode(JSON.stringify(payload)).length;
+  const envelope = stripUndefined({
+    workspace: payload,
+    updatedAt,
+  });
+  const bytes = new TextEncoder().encode(JSON.stringify(envelope)).length;
   if (bytes > MAX_CLOUD_BYTES) {
     throw new Error(
-      "Espaço de trabalho passou do limite seguro de 900 KB para um documento. Exporte um backup JSON antes de remover documentos antigos.",
+      "Espaço de trabalho passou do limite seguro de 820 KB para um documento. Exporte um backup JSON antes de remover documentos antigos.",
     );
   }
-  await setDoc(doc(firestore, "users", uid, "workspaces", "main"), {
-    workspace: payload,
-    updatedAt: new Date().toISOString(),
-  });
+  return envelope;
+};
+
+export const writeCloudWorkspace = async (uid: string, workspace: WorkspaceData) => {
+  if (!firestore) throw new Error("Firebase não configurado.");
+  const envelope = buildCloudWorkspaceEnvelope(workspace);
+  await setDoc(doc(firestore, "users", uid, "workspaces", "main"), envelope);
 };
 
 const safeStorageFilename = (name: string): string =>
@@ -85,8 +158,13 @@ export const uploadPrivateMaterial = async (
 ): Promise<{ storagePath: string; sizeBytes: number; mimeType: string }> => {
   if (!storage) throw new Error("Firebase Storage não está configurado.");
   const mimeType = file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "");
-  if (!ALLOWED_MATERIAL_MIMES.has(mimeType)) {
-    throw new Error(`Formato não suportado para ${file.name}. Envie apenas PDF, JPG, PNG ou WebP.`);
+  const isAllowed =
+    ALLOWED_DOCUMENT_IMAGE_MIMES.has(mimeType) || (category === "videos" && ALLOWED_VIDEO_MIMES.has(mimeType));
+  if (!isAllowed) {
+    throw new Error(`Formato não suportado para ${file.name}. Envie apenas PDF, JPG, PNG, WebP ou vídeo (MP4/WebM/MOV).`);
+  }
+  if (file.size <= 0) {
+    throw new Error(`${file.name} está vazio.`);
   }
   if (file.size > MAX_PRIVATE_MATERIAL_BYTES) {
     throw new Error(`${file.name} excede o limite de 55 MB por arquivo.`);

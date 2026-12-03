@@ -133,11 +133,11 @@ export default function CatalogMapView({ groups, stands = [], projectCovers, onO
           >
             <defs>
               <pattern id="simulc-map-grid" width="40" height="40" patternUnits="userSpaceOnUse">
-                <path d="M 40 0 L 0 0 0 40" fill="none" stroke="rgba(23, 56, 55, 0.055)" strokeWidth="1" />
+                <path d="M 40 0 L 0 0 0 40" fill="none" className="map-grid-line" strokeWidth="1" />
               </pattern>
               <linearGradient id="simulc-water" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#d7e7e6" />
-                <stop offset="100%" stopColor="#c4dad9" />
+                <stop offset="0%" className="map-water-stop-start" />
+                <stop offset="100%" className="map-water-stop-end" />
               </linearGradient>
             </defs>
 
@@ -148,28 +148,26 @@ export default function CatalogMapView({ groups, stands = [], projectCovers, onO
             {/* Massa continental Rio de Janeiro (Oeste, Norte, Centro, Sul) */}
             <path
               d="M 18 82 L 538 72 L 552 140 L 538 192 L 568 238 L 598 286 L 592 332 L 538 352 L 456 368 L 368 386 L 266 394 L 166 404 L 54 404 L 18 356 Z"
-              fill="#f4efe6"
-              stroke="#b7c8c5"
+              className="map-landmass"
               strokeWidth="1.5"
             />
 
             {/* Niterói / Leste da Baía */}
             <path
               d="M 642 118 L 786 118 L 786 382 L 664 366 L 638 318 L 650 264 L 626 210 Z"
-              fill="#f4efe6"
-              stroke="#b7c8c5"
+              className="map-landmass"
               strokeWidth="1.5"
             />
 
             {/* Lagoa de Jacarepaguá e Marapendi */}
-            <ellipse cx="222" cy="366" rx="54" ry="12" fill="#cce0df" opacity="0.85" />
-            <ellipse cx="326" cy="364" rx="28" ry="9" fill="#cce0df" opacity="0.8" />
+            <ellipse cx="222" cy="366" rx="54" ry="12" className="map-lagoon" />
+            <ellipse cx="326" cy="364" rx="28" ry="9" className="map-lagoon" />
 
             {/* Ponte Rio–Niterói */}
             <path
               d="M 558 264 Q 612 246 654 266"
               fill="none"
-              stroke="#c08a58"
+              className="map-bridge"
               strokeWidth="2.2"
               strokeDasharray="5 4"
             />
@@ -181,13 +179,13 @@ export default function CatalogMapView({ groups, stands = [], projectCovers, onO
             <path
               d="M 140 144 Q 320 148 538 256"
               fill="none"
-              stroke="rgba(23, 56, 55, 0.14)"
+              className="map-arterial"
               strokeWidth="2"
             />
             <path
               d="M 76 384 Q 210 358 340 344 Q 422 292 496 206"
               fill="none"
-              stroke="rgba(23, 56, 55, 0.14)"
+              className="map-arterial"
               strokeWidth="1.6"
               strokeDasharray="3 3"
             />
@@ -225,7 +223,7 @@ export default function CatalogMapView({ groups, stands = [], projectCovers, onO
                 return (
                   <g key={stand.id} transform={`translate(${pt.x}, ${pt.y})`} className="map-stand-pin">
                     <title>{`Stand: ${stand.name} — ${stand.address || stand.region}`}</title>
-                    <polygon points="0,-7 7,0 0,7 -7,0" fill="#173837" stroke="#f6f2eb" strokeWidth="1.5" />
+                    <polygon points="0,-7 7,0 0,7 -7,0" className="map-stand-diamond" strokeWidth="1.5" />
                   </g>
                 );
               })}

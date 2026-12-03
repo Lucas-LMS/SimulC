@@ -18,7 +18,7 @@ export default function ProjectVisualBanner({ region, coverUrl, projectName, com
   if (coverUrl) {
     return (
       <div className={`project-art-layer has-photo ${compact ? "compact" : ""}`}>
-        <img src={coverUrl} alt={`Capa de referência de ${projectName}`} loading="lazy" />
+        <img src={coverUrl} alt={`Capa de referência de ${projectName}`} loading="lazy" decoding="async" />
         <div className="project-art-scrim" aria-hidden="true" />
         {!compact && <div className="project-art-frame" aria-hidden="true" />}
       </div>

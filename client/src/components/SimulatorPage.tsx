@@ -26,6 +26,7 @@ import {
   SIMULATION_STATUS_ORDER,
 } from "../lib/insights";
 import { copyProposalCardToClipboard, downloadProposalCardPng } from "../lib/proposalCard";
+import { formatWhatsappHref } from "../lib/whatsapp";
 import { parseTableFile, type ImportProgress } from "../lib/importFiles";
 import { parseGpmText, type GpmSuggestions } from "../lib/gpm";
 import { getImageFromClipboardData, readClipboardImage } from "../lib/clipboard";
@@ -40,6 +41,7 @@ import ProjectVisualBanner from "./ProjectVisualBanner";
 import SearchableUnitSelect from "./SearchableUnitSelect";
 import { CashflowTimelineChart, IncomeCommitmentGauge, PriceCompositionBar } from "./SimulationCharts";
 import ProposalPresentation from "./ProposalPresentation";
+import "../styles/simulator.css";
 
 interface Props {
   workspace: WorkspaceData;
@@ -117,7 +119,7 @@ const calculateComparisonEntry = (simulation: SimulationRecord, workspace: Works
   if (!unit) return { simulation, unit, priceCents, deliveryDate, calculation: null };
 
   const deliveryTextForCalculation = unit.deliveryDateSource ? "" : unit.deliveryText;
-  const shortFlow = isShortOrImmediateDelivery(deliveryDate, deliveryTextForCalculation);
+  const shortFlow = isShortOrImmediateDelivery(deliveryDate, deliveryTextForCalculation, simulation.actDate);
   const monthlyCount = shortFlow
     ? simulation.actualShortFlowConfirmed ? simulation.monthlyCountOverride : null
     : simulation.monthlyCountOverride ?? (deliveryDate ? countMonthlyPayments(simulation.actDate, deliveryDate) : null);
@@ -552,11 +554,19 @@ export default function SimulatorPage({
     update({ manualAmounts: { ...draft.manualAmounts, [kind === "caixa" ? "caixaMonthlyCents" : "directMonthlyCents"]: value ?? undefined } });
   };
   const setManualAnnual = (kind: "caixa" | "directa", rowId: string, value: number | null) => {
-    const scenario = kind === "caixa" ? calculation.robust : calculation.directRobust;
-    const monthlyKey = kind === "caixa" ? "caixaMonthlyCents" : "directMonthlyCents";
     const annualKey = kind === "caixa" ? "caixaAnnualCents" : "directAnnualCents";
-    const manualAnnuals = { ...(draft.manualAmounts[annualKey] ?? {}), [rowId]: value ?? 0 };
-    update({ manualAmounts: { ...draft.manualAmounts, [monthlyKey]: draft.manualAmounts[monthlyKey] ?? scenario?.regularMonthlyCents ?? 0, [annualKey]: manualAnnuals } });
+    const nextAnnuals = { ...(draft.manualAmounts[annualKey] ?? {}) };
+    if (value === null) {
+      delete nextAnnuals[rowId];
+    } else {
+      nextAnnuals[rowId] = Math.max(0, value);
+    }
+    update({
+      manualAmounts: {
+        ...draft.manualAmounts,
+        [annualKey]: Object.keys(nextAnnuals).length ? nextAnnuals : undefined,
+      },
+    });
   };
   const resetAuto = () => { update({ manualAmounts: {}, monthlyCountOverride: null, annualDatesOverride: null, directMonthlyCountOverride: null, directAnnualDatesOverride: null }); setNotice("Cálculo automático restaurado. Ato e percentuais foram mantidos."); };
   const save = () => {
@@ -615,9 +625,7 @@ export default function SimulatorPage({
     }
   };
   const openWhatsApp = () => {
-    const phone = client?.phone.replace(/\D/g, "") ?? "";
-    const normalized = phone ? (phone.startsWith("55") ? phone : `55${phone}`) : "";
-    const url = normalized ? `https://wa.me/${normalized}?text=${encodeURIComponent(message)}` : `https://wa.me/?text=${encodeURIComponent(message)}`;
+    const url = formatWhatsappHref(client?.phone ?? "", message);
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
@@ -766,6 +774,53 @@ export default function SimulatorPage({
           <StatBlock label="FONTE E VALIDADE" value={property.tableType || (property.source.startsWith("Prompt") ? "Referência nov/26" : property.source)} sub={propertyGovernance ? `${propertyGovernance.validityLabel}${property.lastVerifiedAt ? ` · conferido ${formatShortIsoDate(property.lastVerifiedAt)}` : ""}` : "Confirme tabela e unidade"} />
         </div>
       </div>
+      {property && (property.active === false || property.replacedById) && (() => {
+        let replacement: PortfolioUnit | undefined;
+        let cursor: PortfolioUnit | undefined = property;
+        const visited = new Set<string>([property.id]);
+        while (cursor?.replacedById && !visited.has(cursor.replacedById)) {
+          visited.add(cursor.replacedById);
+          const next = workspace.portfolio.find((u) => u.id === cursor!.replacedById);
+          if (!next) break;
+          if (next.active !== false && !next.replacedById) {
+            replacement = next;
+            break;
+          }
+          if (next.active !== false) replacement = next;
+          cursor = next;
+        }
+        return (
+          <div className="reference-alert reference-alert-danger">
+            <AlertCircle size={17} />
+            <div style={{ flex: 1 }}>
+              <strong>Unidade com versão substituída / inativa no catálogo.</strong>
+              <p>
+                Esta simulação aponta para uma versão anterior ({property.project} · {property.typology}).
+                {replacement
+                  ? ` Existe uma versão atualizada (${formatBRL(replacement.priceCents ?? replacement.priceLowCents ?? null)}).`
+                  : " Confira a versão vigente no catálogo."}
+              </p>
+            </div>
+            {replacement && (
+              <button
+                type="button"
+                className="button button-quiet button-small"
+                onClick={() => {
+                  const nextPrice = replacement!.priceCents ?? replacement!.priceLowCents ?? null;
+                  update({
+                    propertyId: replacement!.id,
+                    priceOverrideCents: null,
+                    ...(client?.priceProfile ? clientPriceProfileToSimulation(client.priceProfile, nextPrice) : {}),
+                  });
+                  setNotice(`Unidade atualizada para a versão vigente (${replacement!.project}).`);
+                }}
+              >
+                Atualizar para versão vigente
+              </button>
+            )}
+          </div>
+        );
+      })()}
       {propertyGovernance && propertyGovernance.needsAttention && (
         <div className={`reference-alert ${propertyGovernance.validity === "expired" ? "reference-alert-danger" : ""}`}>
           <AlertCircle size={17} />
@@ -853,8 +908,23 @@ export default function SimulatorPage({
               <MoneyField label="Ato disponível informado" value={availableAct} disabled={!client} onChange={(value) => { if (client) setWorkspace((current) => ({ ...current, clients: current.clients.map((item) => item.id === client.id ? { ...item, availableActCents: value, updatedAt: new Date().toISOString() } : item) })); }} hint={!client ? "Disponível ao vincular um cliente." : undefined} />
               <label className="form-field"><span>Simulação iniciada em (ato)</span><div className="date-control"><CalendarDays size={15} /><input type="month" value={monthKey(actDate)} onChange={(event) => { const date = parseMonthKey(event.target.value); if (date) update({ actDate: date, annualDatesOverride: null, directAnnualDatesOverride: null }); }} /></div></label>
               <DateField label="Entrega / chaves" value={deliveryDate} onChange={(value) => { update({ deliveryOverride: value, annualDatesOverride: null, directAnnualDatesOverride: null, monthlyCountOverride: null, directMonthlyCountOverride: null }); if (value) setWorkspace((current) => ({ ...current, portfolio: current.portfolio.map((unit) => unit.id === property.id ? recordSimulationDelivery(unit, value) : unit) })); }} hint={deliveryDate ? "Ajuste se o mês da tabela estiver pendente; datas vindas do simulador ficam marcadas como premissa." : "O catálogo só informou o ano ou não trouxe a data. Escolha um mês apenas como premissa explícita."} />
-              <label className="form-field"><span>Status da proposta</span><select value={normalizeSimulationStatus(draft.status)} onChange={(event) => update({ status: event.target.value as SimulationStatus })}>{SIMULATION_STATUS_ORDER.map((key) => <option key={key} value={key}>{SIMULATION_STATUS_META[key].label}</option>)}</select></label>
+              <label className="form-field"><span>Status da proposta</span><select value={normalizeSimulationStatus(draft.status)} onChange={(event) => { const nextStatus = event.target.value as SimulationStatus; update({ status: nextStatus, lossReason: nextStatus === "perdida" ? draft.lossReason : undefined, origin: nextStatus !== "rascunho" ? undefined : draft.origin }); }}>{SIMULATION_STATUS_ORDER.map((key) => <option key={key} value={key}>{SIMULATION_STATUS_META[key].label}</option>)}</select></label>
               <label className="form-field"><span>Próximo passo / follow-up</span><input value={draft.nextStep ?? ""} onChange={(event) => update({ nextStep: event.target.value })} placeholder="Ex.: Aguardando holerite para rodar GPM" /></label>
+              <label className="form-field"><span>Data de retorno (follow-up)</span><div className="date-control"><CalendarDays size={15} /><input type="date" value={draft.followUpDate ?? ""} onChange={(event) => update({ followUpDate: event.target.value || undefined })} /></div></label>
+              {normalizeSimulationStatus(draft.status) === "perdida" && (
+                <label className="form-field">
+                  <span>Motivo da perda</span>
+                  <select value={draft.lossReason ?? ""} onChange={(event) => update({ lossReason: event.target.value || undefined })}>
+                    <option value="">Selecione o motivo…</option>
+                    <option value="Parcela / renda incompatível">Parcela / renda incompatível</option>
+                    <option value="Ato / entrada insuficiente">Ato / entrada insuficiente</option>
+                    <option value="Reprovação ou restrição de crédito">Reprovação ou restrição de crédito</option>
+                    <option value="Comprou outro imóvel / concorrência">Comprou outro imóvel / concorrência</option>
+                    <option value="Prazo de entrega / localização">Prazo de entrega / localização</option>
+                    <option value="Desistência / adiou decisão">Desistência / adiou decisão</option>
+                  </select>
+                </label>
+              )}
               <div className="field-note span-2"><Info size={14} /><span>{client?.incomeComposition ? `Composição informada: ${client.incomeComposition}. ` : ""}{property.deliveryDateSource === "simulation" ? `Data salva a partir do simulador como premissa; confirme com a fonte oficial. Texto original: ${property.deliveryText}` : property.deliveryDateSource === "manual" ? `Data informada manualmente no catálogo; confirme com a fonte oficial. Texto original: ${property.deliveryText}` : property.deliveryMonth ? "Mês de entrega veio da referência do catálogo." : property.deliveryYear ? `A fonte informa apenas ${property.deliveryYear}; o mês ainda depende de confirmação.` : "Confirme o cronograma oficial antes de apresentar datas."}</span></div>
             </div>}
           </section>
@@ -1029,7 +1099,7 @@ export default function SimulatorPage({
               <MoneyField label="Mensal Caixa manual (opcional)" value={draft.manualAmounts.caixaMonthlyCents ?? null} onChange={(value) => setManualMonthly("caixa", value)} hint="Deixe vazio para cálculo automático; ao preencher, substitui a mensal sugerida." />
               <label className="form-field"><span>Ano/meses das anuais Caixa</span><div className="field-actions-inline"><span>{dueDates.length ? dueDates.map((row) => `${String(row.month).padStart(2, "0")}/${row.year}`).join(" · ") : "Nenhuma sugerida"}</span><button className="text-button" onClick={() => addAnnual("caixa")}><Plus size={13} /> incluir anual</button></div><small>O ano do ato ({actDate.year}) não entra. Todas precisam vencer antes das chaves.</small></label>
               {shortFlow && <label className="check-field span-2"><input type="checkbox" checked={draft.actualShortFlowConfirmed} onChange={(e) => update({ actualShortFlowConfirmed: e.target.checked, annualDatesOverride: e.target.checked ? [] : null, directAnnualDatesOverride: e.target.checked ? [] : null, monthlyCountOverride: e.target.checked ? draft.monthlyCountOverride : null, directMonthlyCountOverride: e.target.checked ? draft.directMonthlyCountOverride : null, manualAmounts: e.target.checked ? draft.manualAmounts : { ...draft.manualAmounts, caixaMonthlyCents: undefined, caixaAnnualCents: undefined, directMonthlyCents: undefined, directAnnualCents: undefined } })} /><span>Tenho uma condição curta/pronta informada pela mesa e vou preenchê-la manualmente.<small>Marque somente após receber a condição real; quantidade e valores deixam de ser presumidos.</small></span></label>}
-              {deliveryDate && dueDates.map((row) => <div className="annual-editor span-2" key={row.id}><DateField label={`Vencimento da anual ${row.year}`} value={row} onChange={(date) => updateAnnualDate("caixa", row.id, date)} hint="Data precisa ser posterior ao ato e anterior às chaves." /><MoneyField label={`Valor da anual ${row.year} (opcional)`} value={draft.manualAmounts.caixaAnnualCents?.[row.id] ?? calculation.robust?.annualPayments.find((annual) => annual.id === row.id)?.amountCents ?? null} onChange={(value) => setManualAnnual("caixa", row.id, value)} hint="Ao editar, o valor passa a manual." /><button className="icon-button danger-quiet annual-remove" aria-label="Remover anual" onClick={() => setAnnualDates("caixa", dueDates.filter((item) => item.id !== row.id))}><Trash2 size={15} /></button></div>)}
+              {dueDates.map((row) => <div className="annual-editor span-2" key={row.id}><DateField label={`Vencimento da anual ${row.year}`} value={row} onChange={(date) => updateAnnualDate("caixa", row.id, date)} hint="Data precisa ser posterior ao ato e anterior às chaves." /><MoneyField label={`Valor da anual ${row.year} (opcional)`} value={draft.manualAmounts.caixaAnnualCents?.[row.id] ?? calculation.robust?.annualPayments.find((annual) => annual.id === row.id)?.amountCents ?? null} onChange={(value) => setManualAnnual("caixa", row.id, value)} hint="Ao editar, o valor passa a manual." /><button className="icon-button danger-quiet annual-remove" aria-label="Remover anual" onClick={() => setAnnualDates("caixa", dueDates.filter((item) => item.id !== row.id))}><Trash2 size={15} /></button></div>)}
               <div className="field-note span-2"><ShieldCheck size={14} /><span>Ato mínimo comparativo: <strong>{formatBRL(calculation.minimumActCents)}</strong> (2,5% do preço). Intermediárias automáticas usam o fator selecionado. Diferenças manuais permanecem visíveis.</span></div>
               <div className="field-note span-2"><Info size={14} /><span>Premissa comercial informada: 2,5% de ato + até 17,5% parcelados com a Cury (até 20% no total da entrada). Não é condição garantida; confirme a campanha, prazo e forma de pagamento vigentes antes de apresentar.</span></div>
             </div>
@@ -1057,7 +1127,7 @@ export default function SimulatorPage({
               </div>
             )}
             {draft.includeDirect && !collapsedSections["04"] && <>
-              <div className="direct-split-band"><div className="form-field"><label className="form-field"><span>Pré-chaves</span><div className="unit-control percent-control"><input type="number" min="0" max="100" step="0.1" value={draft.directPrePercent} onChange={(e) => update({ directPrePercent: Number(e.target.value) })} /><span>% do preço</span></div></label><div className="preset-chips">{[50, 55, 60].map((pct) => <button key={pct} type="button" className={`preset-chip ${draft.directPrePercent === pct ? "accent" : ""}`} onClick={() => update({ directPrePercent: pct })}>{pct}%{pct === 55 ? " padrão" : ""}</button>)}</div></div><div className="split-divider"><ArrowRight size={16} /></div><div className="direct-post-value"><small>PÓS-CHAVES · DIRETO COM A CURY</small><strong>{formatNumber(calculation.directPostPercent, 1)}% <i>·</i> {formatBRL(calculation.directPostCents)}</strong><span>Montante; prazo/juros não presumidos.</span></div></div>
+              <div className="direct-split-band"><div className="form-field"><label className="form-field"><span>Pré-chaves</span><div className="unit-control percent-control"><input type="number" min="0" max="100" step="0.1" value={draft.directPrePercent} onChange={(e) => { const v = Number(e.target.value); update({ directPrePercent: Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0 }); }} /><span>% do preço</span></div></label><div className="preset-chips">{[50, 55, 60].map((pct) => <button key={pct} type="button" className={`preset-chip ${draft.directPrePercent === pct ? "accent" : ""}`} onClick={() => update({ directPrePercent: pct })}>{pct}%{pct === 55 ? " padrão" : ""}</button>)}</div></div><div className="split-divider"><ArrowRight size={16} /></div><div className="direct-post-value"><small>PÓS-CHAVES · DIRETO COM A CURY</small><strong>{formatNumber(calculation.directPostPercent, 1)}% <i>·</i> {formatBRL(calculation.directPostCents)}</strong><span>Montante; prazo/juros não presumidos.</span></div></div>
               {draft.directPrePercent !== 55 && <div className="flow-alert"><Info size={15} /> Percentual alterado manualmente: esta simulação não usa o padrão 55% pré / 45% pós. Confira as condições documentadas.</div>}
               <div className="form-grid direct-settings">
                 <label className="form-field"><span>Quantidade de mensais pré-chaves</span><div className="unit-control"><input type="number" min="0" max={maxMonths ?? undefined} value={shortFlow ? draft.directMonthlyCountOverride ?? "" : draft.directMonthlyCountOverride ?? maxMonths ?? ""} onChange={(e) => update({ directMonthlyCountOverride: e.target.value === "" ? null : Number(e.target.value) })} placeholder={shortFlow ? "Informar condição real" : "Automático"} /><span>parcelas</span></div><small>{shortFlow ? "Informe separadamente conforme condição documentada da mesa." : "Mensais terminam antes das chaves."}</small></label>
@@ -1096,9 +1166,22 @@ export default function SimulatorPage({
                 </div>
                 <div className="summary-kpi-cell">
                   <small>MENSAL OBRA</small>
-                  <strong>{moneyLabel(calculation.robust?.regularMonthlyCents, "Pendente")}</strong>
+                  <strong>
+                    {calculation.robust?.monthlyCount === 0
+                      ? "Sem mensais"
+                      : moneyLabel(
+                          calculation.robust?.monthlyCount === 1
+                            ? (calculation.robust.finalMonthlyCents ?? calculation.robust.regularMonthlyCents)
+                            : calculation.robust?.regularMonthlyCents,
+                          "Pendente",
+                        )}
+                  </strong>
                   <span>
-                    {calculation.robust?.monthlyCount ? `${calculation.robust.monthlyCount}x` : "Definir prazo"}
+                    {calculation.robust?.monthlyCount === 0
+                      ? `${calculation.robust.annualPayments.length} anual(is) + ato`
+                      : calculation.robust?.monthlyCount
+                        ? `${calculation.robust.monthlyCount}x`
+                        : "Definir prazo"}
                     {calculation.robust?.monthlyIncomePercent !== null && calculation.robust?.monthlyIncomePercent !== undefined
                       ? ` · ${formatNumber(calculation.robust.monthlyIncomePercent, 1)}% renda`
                       : ""}

@@ -28,9 +28,23 @@ export interface MessageContext {
   gpmReportedFees?: string;
   gpmReportedQuotaPercent?: number | null;
   gpmReportedIncomeCommitmentPercent?: number | null;
+  hideIncome?: boolean;
 }
 
 const sanitizeInline = (value: string): string => value.replace(/[\r\n]+/g, " ").replace(/[*_~`]/g, "").trim();
+
+/**
+ * Monta link `https://wa.me/...` tratando corretamente DDD 55 (RS):
+ * remove caracteres não numéricos e zeros à esquerda (`021...` -> `21...`),
+ * considerando DDI `55` já presente apenas quando `digits.length >= 12 && digits.startsWith("55")`.
+ */
+export const formatWhatsappHref = (phone: string, text: string): string => {
+  const digits = phone.replace(/\D/g, "").replace(/^0+/, "");
+  const encoded = encodeURIComponent(text);
+  if (!digits) return `https://wa.me/?text=${encoded}`;
+  const normalized = digits.length >= 12 && digits.startsWith("55") ? digits : `55${digits}`;
+  return `https://wa.me/${normalized}?text=${encoded}`;
+};
 
 const formatPercentConsistent = (value: number): string =>
   Number.isInteger(value) ? formatNumber(value, 0) : formatNumber(value, 1);
@@ -50,13 +64,16 @@ const formatTerm = (months: number | null): string | null => {
   return `${months} ${months === 1 ? "mês" : "meses"}`;
 };
 
-const installmentLine = (scenario: FlowScenario, prefix: string): string[] => {
+const installmentLine = (scenario: FlowScenario, prefix: string, hideIncome = false): string[] => {
   const lines: string[] = [];
   lines.push(
     `• *${prefix}:* Ato de *${formatBRL(scenario.actCents)}*${scenario.actPercent !== null ? ` (${formatNumber(scenario.actPercent, 1)}% do preço total)` : ""}`,
   );
   if (scenario.monthlyCount && scenario.regularMonthlyCents !== null) {
-    const ratio = scenario.monthlyIncomePercent !== null ? ` _(${formatNumber(scenario.monthlyIncomePercent, 1)}% da renda)_` : "";
+    const ratio =
+      !hideIncome && scenario.monthlyIncomePercent !== null
+        ? ` _(${formatNumber(scenario.monthlyIncomePercent, 1)}% da renda)_`
+        : "";
     lines.push(`  + ${scenario.monthlyCount} ${scenario.monthlyCount === 1 ? "mensal" : "mensais"} de *${formatBRL(scenario.regularMonthlyCents)}*${ratio}`);
     if (scenario.finalMonthlyCents !== null && scenario.finalMonthlyCents !== scenario.regularMonthlyCents) {
       lines.push(`  _Última mensal com ajuste de arredondamento: ${formatBRL(scenario.finalMonthlyCents)}._`);
@@ -71,7 +88,14 @@ const installmentLine = (scenario: FlowScenario, prefix: string): string[] => {
   return lines;
 };
 
-export const generateWhatsAppMessage = (ctx: MessageContext): string => {
+export const generateWhatsAppMessage = (
+  ctx: MessageContext,
+  hideIncome?: boolean | { hideIncome?: boolean },
+): string => {
+  const omitIncome =
+    typeof hideIncome === "boolean"
+      ? hideIncome
+      : Boolean(hideIncome?.hideIncome ?? ctx.hideIncome ?? false);
   const unit = ctx.property;
   const brokerName = sanitizeInline(ctx.brokerProfile?.name || "Lucas Silva");
   const brokerCreci = ctx.brokerProfile?.creci?.trim() ? ` (${sanitizeInline(ctx.brokerProfile.creci)})` : "";
@@ -86,7 +110,9 @@ export const generateWhatsAppMessage = (ctx: MessageContext): string => {
 
   if (ctx.mode !== "direta") {
     lines.push("💰 *Pré-simulação Caixa (PRICE/GPM)*");
-    if (ctx.incomeCents !== null && ctx.incomeCents > 0) lines.push(`• Renda familiar: *${formatBRL(ctx.incomeCents)}*`);
+    if (!omitIncome && ctx.incomeCents !== null && ctx.incomeCents > 0) {
+      lines.push(`• Renda familiar: *${formatBRL(ctx.incomeCents)}*`);
+    }
     if (ctx.calculation.financingUsedCents !== null) {
       const above80 = ctx.calculation.financingPercent !== null && ctx.calculation.financingPercent > 80.01;
       const quotaNote = above80
@@ -96,15 +122,18 @@ export const generateWhatsAppMessage = (ctx: MessageContext): string => {
     }
     if (ctx.firstPriceInstallmentCents !== null) lines.push(`• 1ª parcela PRICE estimada: *${formatBRL(ctx.firstPriceInstallmentCents)}*`);
     const term = formatTerm(ctx.financingTermMonths);
-    if (term || ctx.financingLine || ctx.financingSystem) {
-      lines.push(`• Prazo/linha informados: ${[term, ctx.financingLine, ctx.financingSystem].filter(Boolean).join(" · ") || "a confirmar"}`);
+    const cleanLine = ctx.financingLine ? sanitizeInline(ctx.financingLine) : "";
+    const cleanSystem = ctx.financingSystem ? sanitizeInline(ctx.financingSystem) : "";
+    if (term || cleanLine || cleanSystem) {
+      lines.push(`• Prazo/linha informados: ${[term, cleanLine, cleanSystem].filter(Boolean).join(" · ") || "a confirmar"}`);
     }
     lines.push("");
   }
 
+  const cleanDeliveryText = ctx.deliveryText ? sanitizeInline(ctx.deliveryText) : "";
   const deliveryBase = ctx.deliveryDate
     ? `${monthLabelCapitalized(ctx.deliveryDate)}${ctx.monthsCount !== null ? ` (${ctx.monthsCount} ${ctx.monthsCount === 1 ? "mensal" : "mensais"} até as chaves)` : ""}`
-    : `${ctx.deliveryText || "Prazo de entrega a confirmar"} _[A CONFIRMAR]_`;
+    : `${cleanDeliveryText || "Prazo de entrega a confirmar"} _[A CONFIRMAR]_`;
   const delivery = ctx.deliveryIsPremise
     ? `${deliveryBase} _[A CONFIRMAR${ctx.deliveryDate ? " — MÊS HIPOTÉTICO" : ""}]_`
     : deliveryBase;
@@ -121,11 +150,15 @@ export const generateWhatsAppMessage = (ctx: MessageContext): string => {
     lines.push("*Opção A — Financiamento Caixa*");
     const robust = ctx.calculation.robust;
     const minimum = ctx.calculation.minimum;
-    if (robust && robust.canCalculate) lines.push(...installmentLine(robust, "Com Ato Robusto"));
+    if (robust && robust.canCalculate) lines.push(...installmentLine(robust, "Com Ato Robusto", omitIncome));
     else lines.push("• Condição das parcelas de entrada pendente de confirmação do cronograma/mesa.");
     if (minimum && minimum.canCalculate) {
       lines.push("• 💡 *Com Ato Mínimo (2,5%):*");
-      lines.push(...installmentLine(minimum, "Comparativo").map((line) => line.replace("• *Comparativo:* ", "  ").replace(/^  \+/, "  +")));
+      lines.push(
+        ...installmentLine(minimum, "Comparativo", omitIncome).map((line) =>
+          line.replace("• *Comparativo:* ", "  ").replace(/^  \+/, "  +"),
+        ),
+      );
     }
     lines.push("");
   }
@@ -137,7 +170,11 @@ export const generateWhatsAppMessage = (ctx: MessageContext): string => {
       const postPct = formatPercentConsistent(ctx.calculation.directPostPercent);
       lines.push(`*Opção B — Tabela Direta Cury (${prePct}% pré-chaves / ${postPct}% pós-chaves)*`);
       lines.push(`• Pré-chaves (${prePct}% — *${formatBRL(ctx.calculation.directPreCents)}*):`);
-      lines.push(...installmentLine(direct, "Com Ato Robusto").map((line) => line.replace("• *Com Ato Robusto:*", "  •")));
+      lines.push(
+        ...installmentLine(direct, "Com Ato Robusto", omitIncome).map((line) =>
+          line.replace("• *Com Ato Robusto:*", "  •"),
+        ),
+      );
       lines.push(`• Pós-chaves direto com a Cury (${postPct}%): *${formatBRL(ctx.calculation.directPostCents)}*`);
       lines.push("");
     }
@@ -149,6 +186,36 @@ export const generateWhatsAppMessage = (ctx: MessageContext): string => {
   }
   lines.push("Qual região ou planta faz mais sentido para você? 🙂");
   return lines.join("\n");
+};
+
+const effectiveComparisonMonthlyCents = (scenario: FlowScenario): number | null =>
+  scenario.monthlyCount === 1
+    ? (scenario.finalMonthlyCents ?? scenario.regularMonthlyCents)
+    : scenario.regularMonthlyCents;
+
+const formatComparisonAnnualPart = (annualPayments: FlowScenario["annualPayments"]): string => {
+  if (!annualPayments.length) return "";
+  if (annualPayments.length === 1) {
+    return `1 anual de *${formatBRL(annualPayments[0].amountCents)}*`;
+  }
+  const uniqueAmounts = new Set(annualPayments.map((payment) => payment.amountCents));
+  if (uniqueAmounts.size === 1) {
+    return `${annualPayments.length} anuais de *${formatBRL(annualPayments[0].amountCents)}*`;
+  }
+  const breakdown = annualPayments
+    .map((payment) => `${payment.year}: *${formatBRL(payment.amountCents)}*`)
+    .join(", ");
+  return `${annualPayments.length} anuais (${breakdown})`;
+};
+
+const formatComparisonScenarioSummary = (scenario: FlowScenario): string => {
+  const parts = [`Ato *${formatBRL(scenario.actCents)}*`];
+  if (scenario.monthlyCount && scenario.monthlyCount > 0) {
+    parts.push(`${scenario.monthlyCount}x *${formatBRL(effectiveComparisonMonthlyCents(scenario))}*`);
+  }
+  const annualPart = formatComparisonAnnualPart(scenario.annualPayments);
+  if (annualPart) parts.push(annualPart);
+  return parts.join(" + ");
 };
 
 export const generateComparisonWhatsAppMessage = (
@@ -168,22 +235,20 @@ export const generateComparisonWhatsAppMessage = (
   entries.forEach((entry, index) => {
     const { property, priceCents, deliveryDate, calculation } = entry;
     const areaLabel = formatUnitArea(property);
-    const delivery = deliveryDate ? monthLabelCapitalized(deliveryDate) : property.deliveryText || "A confirmar";
+    const delivery = deliveryDate
+      ? monthLabelCapitalized(deliveryDate)
+      : sanitizeInline(property.deliveryText || "") || "A confirmar";
     lines.push(`*${index + 1}. ${sanitizeInline(property.project)}*${property.neighborhood ? ` — ${sanitizeInline(property.neighborhood)}` : ""}`);
     lines.push(`   ${sanitizeInline(property.typology)}${areaLabel ? ` · ${areaLabel}` : ""} · Entrega: ${delivery}`);
     lines.push(`   Preço referencial: *${formatBRL(priceCents)}*`);
     if (calculation.robust?.canCalculate) {
-      const r = calculation.robust;
-      lines.push(
-        `   • Caixa (Ato Robusto): Ato *${formatBRL(r.actCents)}* + ${r.monthlyCount ?? 0}x *${formatBRL(r.regularMonthlyCents)}*${r.annualPayments.length ? ` + ${r.annualPayments.length} anuais de *${formatBRL(r.annualPayments[0]?.amountCents)}*` : ""}`,
-      );
+      lines.push(`   • Caixa (Ato Robusto): ${formatComparisonScenarioSummary(calculation.robust)}`);
     } else if (calculation.financingUsedCents !== null) {
       lines.push(`   • Financiamento estimado: *${formatBRL(calculation.financingUsedCents)}* (parcelas pendentes de cronograma)`);
     }
     if (calculation.directVisible && calculation.directRobust) {
-      const d = calculation.directRobust;
       lines.push(
-        `   • Tabela Direta: Ato *${formatBRL(d.actCents)}* + ${d.monthlyCount ?? 0}x *${formatBRL(d.regularMonthlyCents)}* (pós-chaves *${formatBRL(calculation.directPostCents)}*)`,
+        `   • Tabela Direta: ${formatComparisonScenarioSummary(calculation.directRobust)} (pós-chaves *${formatBRL(calculation.directPostCents)}*)`,
       );
     }
     lines.push("");
@@ -194,8 +259,14 @@ export const generateComparisonWhatsAppMessage = (
 };
 
 const formatMonthlySummaryLine = (scenario: FlowScenario, actDate: PaymentDate): string => {
+  if (scenario.monthlyCount === 0) {
+    return "Mensais: 0 (fluxo apenas com ato/anuais)";
+  }
+  const monthlyCents = effectiveComparisonMonthlyCents(scenario);
   const adjustment =
-    scenario.finalMonthlyCents !== null && scenario.finalMonthlyCents !== scenario.regularMonthlyCents
+    scenario.monthlyCount !== 1 &&
+    scenario.finalMonthlyCents !== null &&
+    scenario.finalMonthlyCents !== scenario.regularMonthlyCents
       ? ` (última mensal ajustada: ${formatBRL(scenario.finalMonthlyCents)})`
       : "";
   const ratio =
@@ -205,7 +276,7 @@ const formatMonthlySummaryLine = (scenario: FlowScenario, actDate: PaymentDate):
   const dates = scenario.monthlyCount
     ? ` | vencimentos: ${listMonthlyDates(actDate, scenario.monthlyCount).map(monthLabelCapitalized).join(", ")}`
     : "";
-  return `Mensais: ${scenario.monthlyCount ?? "a confirmar"} × ${formatBRL(scenario.regularMonthlyCents)}${adjustment} (${ratio})${dates}`;
+  return `Mensais: ${scenario.monthlyCount ?? "a confirmar"} × ${formatBRL(monthlyCents)}${adjustment} (${ratio})${dates}`;
 };
 
 export const buildInternalSummary = (ctx: MessageContext): string => {
