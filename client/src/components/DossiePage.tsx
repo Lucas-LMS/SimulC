@@ -51,6 +51,7 @@ import {
   crossReferenceDossierSources,
   extractMasterplanMultimodal,
 } from "../lib/masterplan";
+import { mergeFloorPlansIntoDossier, parseFloorPlanFromPages } from "../lib/floorplan";
 import {
   buildDossierWhatsappSummary,
   copyDossierCardPng,
@@ -313,6 +314,16 @@ export default function DossiePage({
             sourceKind,
             referenceDate: mat.uploadedAt.slice(0, 10),
           });
+          let fpCount = 0;
+          if (docType === "planta_unidade" || docType === "planta_area_comum") {
+            const floorPlans = parseFloorPlanFromPages(pages, mat.name, {
+              docType,
+              sourceDate: mat.uploadedAt.slice(0, 10),
+              ocrUsed: false,
+            });
+            fpCount = floorPlans.length;
+            working = mergeFloorPlansIntoDossier(working, floorPlans);
+          }
           const docMeta: DossierProcessedDocMeta = {
             id: mat.id,
             name: mat.name,
@@ -322,7 +333,8 @@ export default function DossiePage({
             documentDate: mat.uploadedAt.slice(0, 10),
             pageCount: pages.length,
             ocrUsed: false,
-            extractedItemCount: extracted.amenities.length + extracted.differentials.length + extracted.typologies.length,
+            extractedItemCount:
+              extracted.amenities.length + extracted.differentials.length + extracted.typologies.length + fpCount,
           };
           working = {
             ...working,
@@ -1078,7 +1090,60 @@ export default function DossiePage({
                       updatedAt: new Date().toISOString(),
                     });
                   }}
+                  onUpdateSpatialElement={(elementId, patch) => {
+                    if (!dossier.masterplan?.spatialElements) return;
+                    saveDossier({
+                      ...dossier,
+                      masterplan: {
+                        ...dossier.masterplan,
+                        spatialElements: dossier.masterplan.spatialElements.map((el) =>
+                          el.id === elementId ? { ...el, ...patch } : el,
+                        ),
+                      },
+                      updatedAt: new Date().toISOString(),
+                    });
+                  }}
                 />
+
+                {(dossier.floorPlans?.length ?? 0) > 0 && (
+                  <section className="panel dossier-audit-panel">
+                    <div className="section-heading">
+                      <div>
+                        <span className="eyebrow">LEITURA DE PLANTAS</span>
+                        <h2>Plantas analisadas ({dossier.floorPlans!.length})</h2>
+                      </div>
+                    </div>
+                    <div className="dossier-crossref-grid">
+                      {dossier.floorPlans!.map((fp) => (
+                        <div key={fp.id} className="dossier-crossref-row" style={{ alignItems: "flex-start" }}>
+                          <div>
+                            <strong style={{ fontSize: 13 }}>
+                              {fp.typologyLabel || fp.sourceName} (pág. {fp.page})
+                            </strong>
+                            <small className="small-note" style={{ display: "block" }}>
+                              {fp.sourceName} · {fp.ocrUsed ? "OCR" : "Texto PDF"}
+                              {fp.statedAreaM2 ? ` · Área declarada: ${fp.statedAreaM2.toFixed(2).replace(".", ",")} m²` : ""}
+                              {typeof fp.parkingSpots === "number" ? ` · ${fp.parkingSpots} vaga(s)` : ""}
+                            </small>
+                            {fp.rooms.length > 0 && (
+                              <small className="small-note" style={{ display: "block", marginTop: 2 }}>
+                                Cômodos: {fp.rooms.map((r) => r.name).join(", ")}
+                              </small>
+                            )}
+                            {fp.dimensionsFound.length > 0 && (
+                              <small className="small-note" style={{ display: "block", marginTop: 2 }}>
+                                Cotas encontradas: {fp.dimensionsFound.join(" · ")}
+                              </small>
+                            )}
+                          </div>
+                          <span className="governance-pill tone-ok">
+                            {fp.docType === "planta_area_comum" ? "Área comum" : "Planta unidade"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
                 <section className="panel dossier-audit-panel">
                   <div className="section-heading">
@@ -1096,21 +1161,32 @@ export default function DossiePage({
                             <small className="small-note" style={{ display: "block" }}>
                               {item.sources.join(" · ")}
                             </small>
+                            {item.detail && (
+                              <small className="small-note" style={{ display: "block", opacity: 0.85 }}>
+                                {item.detail}
+                              </small>
+                            )}
                           </div>
                           <span
                             className={`governance-pill ${
                               item.status === "ambos"
                                 ? "tone-ok"
-                                : item.status === "apenas_masterplan"
-                                  ? "tone-warning"
-                                  : "tone-neutral"
+                                : item.status === "divergencia"
+                                  ? "tone-danger"
+                                  : item.status === "apenas_masterplan" || item.status === "apenas_planta"
+                                    ? "tone-warning"
+                                    : "tone-neutral"
                             }`}
                           >
                             {item.status === "ambos"
                               ? "Confirmado em ambos"
-                              : item.status === "apenas_masterplan"
-                                ? "Apenas na Masterplan"
-                                : "Apenas no Book"}
+                              : item.status === "divergencia"
+                                ? "Divergência"
+                                : item.status === "apenas_masterplan"
+                                  ? "Apenas na Masterplan"
+                                  : item.status === "apenas_planta"
+                                    ? "Apenas na Planta"
+                                    : "Apenas no Book"}
                           </span>
                         </div>
                       ))}

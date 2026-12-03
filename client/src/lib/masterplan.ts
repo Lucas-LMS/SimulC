@@ -16,19 +16,27 @@ import type {
   DossierMasterplanAnalysis,
   DossierMasterplanBlock,
   DossierMasterplanZone,
+  DossierSpatialElement,
   ImportedDocument,
   MaterialCategory,
   PrivateMaterialItem,
   ProjectDossier,
 } from "./models";
+import {
+  analyzeImageVisualRegions,
+  associateOcrWithVisualRegions,
+  extractOcrSpatialElements,
+  type RawOcrWord,
+} from "./visualAnalysis";
 
 export interface DossierCrossRefItem {
   label: string;
   category: string;
   inBook: boolean;
   inMasterplan: boolean;
-  status: "ambos" | "apenas_book" | "apenas_masterplan";
+  status: "ambos" | "apenas_book" | "apenas_masterplan" | "apenas_planta" | "divergencia";
   sources: string[];
+  detail?: string;
 }
 
 export interface DossierGapItem {
@@ -933,6 +941,8 @@ export const extractMasterplanMultimodal = async (
   }
 
   const pages: Array<{ page: number; text: string }> = [];
+  const visualRegions: DossierSpatialElement[] = [];
+  const ocrSpatialElements: DossierSpatialElement[] = [];
   let previewDataUrl: string | null = null;
   let totalPages = 1;
   let ocrUsed = false;
@@ -975,6 +985,20 @@ export const extractMasterplanMultimodal = async (
                   previewDataUrl = canvas.toDataURL("image/jpeg", 0.88);
                 }
 
+                if (typeof context.getImageData === "function") {
+                  try {
+                    const imgData = context.getImageData(0, 0, canvas.width, canvas.height);
+                    visualRegions.push(
+                      ...analyzeImageVisualRegions(
+                        { data: imgData.data, width: canvas.width, height: canvas.height },
+                        { page: pageNo, sourceName, docType: "masterplan" },
+                      ),
+                    );
+                  } catch {
+                    // Ignora se canvas estiver bloqueado em ambiente de teste
+                  }
+                }
+
                 if (needsOcr) {
                   if (!ocrWorker) {
                     ocrWorker = await createOcrWorker();
@@ -982,6 +1006,16 @@ export const extractMasterplanMultimodal = async (
                   ocrUsed = true;
                   const ocrResult = await ocrWorker.recognize(canvas);
                   const ocrText = ocrResult.data.text.trim();
+                  const words = (ocrResult.data as { words?: RawOcrWord[] }).words ?? [];
+                  if (words.length > 0) {
+                    ocrSpatialElements.push(
+                      ...extractOcrSpatialElements(words, canvas.width, canvas.height, {
+                        page: pageNo,
+                        sourceName,
+                        docType: "masterplan",
+                      }),
+                    );
+                  }
                   if (ocrText) {
                     pageText = nativeText.trim()
                       ? `${nativeText.trim()}\n${ocrText}`
@@ -1015,7 +1049,33 @@ export const extractMasterplanMultimodal = async (
       previewDataUrl = rendered?.previewDataUrl ?? null;
       ocrUsed = true;
       const target = rendered?.canvas ?? blob;
+      if (rendered?.canvas) {
+        const ctx = rendered.canvas.getContext("2d");
+        if (ctx && typeof ctx.getImageData === "function") {
+          try {
+            const imgData = ctx.getImageData(0, 0, rendered.canvas.width, rendered.canvas.height);
+            visualRegions.push(
+              ...analyzeImageVisualRegions(
+                { data: imgData.data, width: rendered.canvas.width, height: rendered.canvas.height },
+                { page: 1, sourceName, docType: "masterplan" },
+              ),
+            );
+          } catch {
+            // Ignore in test env
+          }
+        }
+      }
       const ocrResult = await worker.recognize(target);
+      const words = (ocrResult.data as { words?: RawOcrWord[] }).words ?? [];
+      if (words.length > 0 && rendered?.canvas) {
+        ocrSpatialElements.push(
+          ...extractOcrSpatialElements(words, rendered.canvas.width, rendered.canvas.height, {
+            page: 1,
+            sourceName,
+            docType: "masterplan",
+          }),
+        );
+      }
       pages.push({ page: 1, text: ocrResult.data.text.trim() });
     } finally {
       if (rendered?.canvas) {
@@ -1029,6 +1089,10 @@ export const extractMasterplanMultimodal = async (
   const analysis = parseMasterplanFromPages(pages, sourceName, sourceDate);
   analysis.pageCount = totalPages;
   analysis.ocrUsed = ocrUsed;
+  const spatialElements = associateOcrWithVisualRegions(visualRegions, ocrSpatialElements);
+  if (spatialElements.length > 0) {
+    analysis.spatialElements = spatialElements;
+  }
 
   const extractedFacts = extractDossierFactsFromPages(pages, sourceName, "book_pdf", sourceDate);
   return { analysis, previewDataUrl, extractedFacts };
@@ -1130,32 +1194,110 @@ export const crossReferenceDossierSources = (dossier: ProjectDossier): DossierCr
     for (const commercial of dossier.masterplan.commercialAreas ?? []) {
       register(commercial.label, "Área Comercial", "masterplan", commercial.sourceName || mpFallbackSource);
     }
+    for (const spatial of dossier.masterplan.spatialElements ?? []) {
+      if (spatial.reviewState === "rejeitado") continue;
+      if (spatial.category === "piscina") {
+        register("Piscina", "Lazer e infraestrutura", "masterplan", spatial.sourceName || mpFallbackSource);
+      } else if (spatial.category === "verde") {
+        register("Área verde", "Lazer e infraestrutura", "masterplan", spatial.sourceName || mpFallbackSource);
+      } else if (spatial.category === "comercio") {
+        register("Área comercial", "Área Comercial", "masterplan", spatial.sourceName || mpFallbackSource);
+      } else if (spatial.category === "acesso") {
+        register(spatial.linkedText || "Portaria / Acesso", "Acesso", "masterplan", spatial.sourceName || mpFallbackSource);
+      }
+    }
   }
 
-  const orderWeight = (status: DossierCrossRefItem["status"]): number =>
-    status === "ambos" ? 0 : status === "apenas_masterplan" ? 1 : 2;
+  const orderWeight = (status: DossierCrossRefItem["status"]): number => {
+    if (status === "divergencia") return -1;
+    if (status === "ambos") return 0;
+    if (status === "apenas_masterplan") return 1;
+    if (status === "apenas_planta") return 2;
+    return 3;
+  };
 
-  return [...items.values()]
-    .map((entry): DossierCrossRefItem => {
-      const status: DossierCrossRefItem["status"] =
-        entry.inBook && entry.inMasterplan
-          ? "ambos"
-          : entry.inBook
-            ? "apenas_book"
-            : "apenas_masterplan";
-      return {
-        label: entry.label,
-        category: entry.category,
-        inBook: entry.inBook,
-        inMasterplan: entry.inMasterplan,
-        status,
-        sources: [...entry.sources],
-      };
-    })
-    .sort(
-      (a, b) =>
-        orderWeight(a.status) - orderWeight(b.status) || a.label.localeCompare(b.label, "pt-BR"),
+  const results: DossierCrossRefItem[] = [...items.values()].map((entry): DossierCrossRefItem => {
+    const status: DossierCrossRefItem["status"] =
+      entry.inBook && entry.inMasterplan
+        ? "ambos"
+        : entry.inBook
+          ? "apenas_book"
+          : "apenas_masterplan";
+    return {
+      label: entry.label,
+      category: entry.category,
+      inBook: entry.inBook,
+      inMasterplan: entry.inMasterplan,
+      status,
+      sources: [...entry.sources],
+    };
+  });
+
+  // Cruzamento de quantidade de torres/blocos (Book/Ficha vs Masterplan)
+  if (dossier.masterplan && dossier.masterplan.blocks.length > 0 && dossier.blocksAndFloors.value) {
+    const towerNumMatch = /(\d+)\s*(?:torres?|blocos?)/i.exec(dossier.blocksAndFloors.value);
+    if (towerNumMatch) {
+      const bookTowers = Number(towerNumMatch[1]);
+      const mpTowers = dossier.masterplan.blocks.length;
+      if (bookTowers > 0 && mpTowers > 0 && bookTowers !== mpTowers) {
+        results.push({
+          label: `Quantidade de torres/blocos (${bookTowers} no Book vs ${mpTowers} na Masterplan)`,
+          category: "Volumetria",
+          inBook: true,
+          inMasterplan: true,
+          status: "divergencia",
+          sources: [dossier.blocksAndFloors.sourceName, dossier.masterplan.sourceName],
+          detail: "Confirmar se a masterplan está incompleta ou se houve alteração de projeto.",
+        });
+      }
+    }
+  }
+
+  // Cruzamento com Plantas (varanda, área e vagas vs Book/Tipologias)
+  const floorPlans = (dossier.floorPlans ?? []).filter((fp) => fp.reviewState !== "rejeitado");
+  if (floorPlans.length > 0) {
+    const anyBalconyInPlan = floorPlans.some((fp) => fp.hasBalcony);
+    const anyBalconyInText = [...(dossier.amenities ?? []), ...(dossier.differentials ?? [])].some((f) =>
+      /\b(?:varanda|sacada|terra[cç]o)\b/i.test(f.label),
     );
+    if (anyBalconyInPlan && !anyBalconyInText) {
+      results.push({
+        label: "Varanda / Sacada identificada na planta",
+        category: "Planta × Book",
+        inBook: false,
+        inMasterplan: false,
+        status: "apenas_planta",
+        sources: floorPlans.filter((fp) => fp.hasBalcony).map((fp) => fp.sourceName),
+        detail: "Presente na planta analisada, porém não destacada nos diferenciais do book.",
+      });
+    }
+
+    for (const fp of floorPlans) {
+      if (fp.statedAreaM2 && (dossier.typologies ?? []).length > 0) {
+        const matchedTyp = dossier.typologies.some((t) => {
+          if (!t.areaM2) return false;
+          const parsed = Number(String(t.areaM2).replace(/[^\d.,]/g, "").replace(",", "."));
+          return Number.isFinite(parsed) && Math.abs(parsed - fp.statedAreaM2!) <= 1.2;
+        });
+        if (!matchedTyp) {
+          results.push({
+            label: `Metragem na planta (${fp.statedAreaM2.toFixed(2).replace(".", ",")} m²) sem correspondência exata no catálogo/book`,
+            category: "Planta × Tipologias",
+            inBook: false,
+            inMasterplan: false,
+            status: "divergencia",
+            sources: [fp.sourceName],
+            detail: "Verificar se a planta pertence a tipologia Garden/PNE ou versão anterior.",
+          });
+        }
+      }
+    }
+  }
+
+  return results.sort(
+    (a, b) =>
+      orderWeight(a.status) - orderWeight(b.status) || a.label.localeCompare(b.label, "pt-BR"),
+  );
 };
 
 // -------------------- 6. Análise de lacunas e justificativas --------------------

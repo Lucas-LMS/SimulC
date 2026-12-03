@@ -315,6 +315,71 @@ export interface DossierMasterplanZone {
   sourceName: string;
 }
 
+export type DossierExtractionMethod = "pdf_text" | "ocr_tesseract" | "visual_segmentation" | "manual";
+
+export type DossierReviewState = "automatico" | "hipotese" | "revisado" | "confirmado" | "rejeitado";
+
+export type DossierSpatialCategory =
+  | "torre"
+  | "lazer"
+  | "verde"
+  | "piscina"
+  | "acesso"
+  | "estacionamento"
+  | "comercio"
+  | "nao_identificado";
+
+export interface NormalizedBBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface DossierSpatialElement {
+  id: string;
+  category: DossierSpatialCategory;
+  label: string;
+  bbox?: NormalizedBBox;
+  page: number;
+  sourceName: string;
+  docType: DossierDocumentType;
+  extractionMethod: DossierExtractionMethod;
+  confidence: "alta" | "media" | "baixa";
+  reviewState: DossierReviewState;
+  linkedText?: string;
+  note?: string;
+}
+
+export interface DossierFloorPlanRoom {
+  name: string;
+  kind: "quarto" | "suite" | "banheiro" | "varanda" | "cozinha" | "servico" | "sala" | "vaga" | "outro";
+  dimensionsText?: string;
+  certainty: "documental" | "automatico" | "provavel";
+}
+
+export interface DossierFloorPlanAnalysis {
+  id: string;
+  sourceName: string;
+  sourceDate?: string;
+  docType: "planta_unidade" | "planta_area_comum";
+  page: number;
+  ocrUsed: boolean;
+  typologyLabel?: string;
+  statedAreaM2?: number;
+  bedrooms?: number;
+  suites?: number;
+  bathrooms?: number;
+  hasBalcony?: boolean;
+  hasKitchenOrService?: boolean;
+  parkingSpots?: number;
+  dimensionsFound: string[];
+  rooms: DossierFloorPlanRoom[];
+  reviewState: DossierReviewState;
+  extractionMethod: DossierExtractionMethod;
+  note?: string;
+}
+
 export interface DossierMasterplanAnalysis {
   sourceName: string;
   sourceDate?: string;
@@ -329,6 +394,7 @@ export interface DossierMasterplanAnalysis {
   commercialAreas: Array<{ label: string; page: number; sourceName: string }>;
   sectorsOrPhases: Array<{ label: string; page: number; sourceName: string }>;
   unidentifiedNotes: string[];
+  spatialElements?: DossierSpatialElement[];
 }
 
 export interface ProjectDossier {
@@ -339,6 +405,7 @@ export interface ProjectDossier {
   processedDocumentIds: string[];
   processedDocsMeta?: DossierProcessedDocMeta[];
   masterplan?: DossierMasterplanAnalysis;
+  floorPlans?: DossierFloorPlanAnalysis[];
   address: DossierFieldTrace<string>;
   neighborhood: DossierFieldTrace<string>;
   region: DossierFieldTrace<string>;

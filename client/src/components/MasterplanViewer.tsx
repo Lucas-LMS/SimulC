@@ -12,8 +12,11 @@ import {
   AlertTriangle,
   Building2,
   Car,
+  Check,
   Compass,
   DoorOpen,
+  Eye,
+  EyeOff,
   FileImage,
   Layers,
   Map,
@@ -25,12 +28,15 @@ import {
   Tag,
   Trash2,
   Trees,
+  X,
   ZoomIn,
 } from "lucide-react";
 import type {
   DossierMasterplanAccess,
   DossierMasterplanAnalysis,
   DossierMasterplanZone,
+  DossierSpatialCategory,
+  DossierSpatialElement,
 } from "../lib/models";
 import "../styles/dossier.css";
 
@@ -39,6 +45,7 @@ export interface MasterplanViewerProps {
   previewUrl: string | null;
   onAddManualNote?: (note: string) => void;
   onRemoveManualNote?: (index: number) => void;
+  onUpdateSpatialElement?: (elementId: string, patch: Partial<DossierSpatialElement>) => void;
 }
 
 const ZOOM_PRESETS = [100, 150, 225, 300] as const;
@@ -64,6 +71,17 @@ const LEISURE_CATEGORY_LABELS: Record<DossierMasterplanZone["category"], string>
 };
 
 const MANUAL_NOTE_TAGS = ["Legenda #", "Bloco", "Acesso", "Lazer", "Confirmar"] as const;
+
+const SPATIAL_CATEGORY_META: Record<DossierSpatialCategory, { label: string; color: string }> = {
+  torre: { label: "Torres / Blocos", color: "#4f46e5" },
+  piscina: { label: "Piscina / Água", color: "#0284c7" },
+  verde: { label: "Área Verde", color: "#059669" },
+  lazer: { label: "Lazer", color: "#d97706" },
+  acesso: { label: "Acessos", color: "#7c3aed" },
+  estacionamento: { label: "Vias / Vagas", color: "#52525b" },
+  comercio: { label: "Comércio", color: "#e11d48" },
+  nao_identificado: { label: "Não identificado", color: "#64748b" },
+};
 
 interface NormalizedLegendEntry {
   key: string;
@@ -152,11 +170,15 @@ export function MasterplanViewer({
   previewUrl,
   onAddManualNote,
   onRemoveManualNote,
+  onUpdateSpatialElement,
 }: MasterplanViewerProps) {
   const [zoom, setZoom] = useState<number>(MIN_ZOOM);
   const [isPanning, setIsPanning] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
   const [selectedTag, setSelectedTag] = useState<string>("");
+  const [showOverlays, setShowOverlays] = useState(true);
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [hiddenCategories, setHiddenCategories] = useState<Record<string, boolean>>({});
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const noteInputRef = useRef<HTMLInputElement | null>(null);
@@ -196,6 +218,30 @@ export function MasterplanViewer({
   const commercialAreas = masterplan?.commercialAreas ?? [];
   const sectorsOrPhases = masterplan?.sectorsOrPhases ?? [];
   const unidentifiedNotes = masterplan?.unidentifiedNotes ?? [];
+  const spatialElements = masterplan?.spatialElements ?? [];
+
+  const visibleSpatialElements = useMemo(
+    () =>
+      spatialElements.filter(
+        (el) => !hiddenCategories[el.category] && (el.reviewState !== "rejeitado" || el.id === selectedElementId),
+      ),
+    [spatialElements, hiddenCategories, selectedElementId],
+  );
+
+  const focusSpatialElement = (el: DossierSpatialElement) => {
+    setSelectedElementId(el.id);
+    if (!showOverlays) setShowOverlays(true);
+    const viewport = viewportRef.current;
+    if (viewport && el.bbox) {
+      const targetX = (el.bbox.x + el.bbox.w / 2) * viewport.scrollWidth - viewport.clientWidth / 2;
+      const targetY = (el.bbox.y + el.bbox.h / 2) * viewport.scrollHeight - viewport.clientHeight / 2;
+      viewport.scrollTo({
+        left: Math.max(0, targetX),
+        top: Math.max(0, targetY),
+        behavior: "smooth",
+      });
+    }
+  };
 
   const totalIdentifiedCount =
     blocks.length +
@@ -566,15 +612,51 @@ export function MasterplanViewer({
               onPointerCancel={endPan}
               onKeyDown={handleViewportKeyDown}
             >
-              <img
-                src={previewUrl}
-                alt={`Implantação do empreendimento — ${masterplan?.sourceName || "Masterplan"}`}
-                draggable={false}
-                style={{
-                  width: `${zoom}%`,
-                  height: "auto",
-                }}
-              />
+              <div style={{ position: "relative", width: `${zoom}%`, flexShrink: 0 }}>
+                <img
+                  src={previewUrl}
+                  alt={`Implantação do empreendimento — ${masterplan?.sourceName || "Masterplan"}`}
+                  draggable={false}
+                  style={{
+                    width: "100%",
+                    height: "auto",
+                    display: "block",
+                  }}
+                />
+                {showOverlays &&
+                  visibleSpatialElements.map((el) => {
+                    if (!el.bbox) return null;
+                    const meta = SPATIAL_CATEGORY_META[el.category] ?? SPATIAL_CATEGORY_META.nao_identificado;
+                    const isSelected = el.id === selectedElementId;
+                    const isHypothesis = el.reviewState === "hipotese";
+                    return (
+                      <button
+                        key={el.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedElementId(el.id);
+                        }}
+                        title={`${meta.label}: ${el.label}`}
+                        aria-label={`Região espacial ${meta.label}: ${el.label}`}
+                        style={{
+                          position: "absolute",
+                          left: `${el.bbox.x * 100}%`,
+                          top: `${el.bbox.y * 100}%`,
+                          width: `${Math.max(1.5, el.bbox.w * 100)}%`,
+                          height: `${Math.max(1.5, el.bbox.h * 100)}%`,
+                          border: `${isSelected ? 3 : 2}px ${isHypothesis ? "dashed" : "solid"} ${meta.color}`,
+                          background: isSelected ? `${meta.color}33` : `${meta.color}18`,
+                          borderRadius: 4,
+                          padding: 0,
+                          cursor: "pointer",
+                          boxShadow: isSelected ? `0 0 0 2px #fff, 0 0 0 4px ${meta.color}` : undefined,
+                          zIndex: isSelected ? 4 : 2,
+                        }}
+                      />
+                    );
+                  })}
+              </div>
             </div>
           ) : (
             <div
@@ -616,7 +698,41 @@ export function MasterplanViewer({
                 original preservado).
               </span>
             </small>
+            {spatialElements.length > 0 && (
+              <button
+                type="button"
+                className={`button button-small ${showOverlays ? "button-primary" : "button-quiet"}`}
+                style={{ minHeight: 26, fontSize: 11 }}
+                onClick={() => setShowOverlays((v) => !v)}
+              >
+                {showOverlays ? <Eye size={12} aria-hidden="true" /> : <EyeOff size={12} aria-hidden="true" />}
+                {showOverlays ? `Ocultar marcações (${visibleSpatialElements.length})` : "Mostrar marcações"}
+              </button>
+            )}
           </div>
+          {spatialElements.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, paddingTop: 4 }}>
+              {(Object.keys(SPATIAL_CATEGORY_META) as DossierSpatialCategory[])
+                .filter((cat) => spatialElements.some((el) => el.category === cat))
+                .map((cat) => {
+                  const meta = SPATIAL_CATEGORY_META[cat];
+                  const active = !hiddenCategories[cat];
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`preset-chip ${active ? "active" : ""}`}
+                      style={{ minHeight: 24, padding: "2px 8px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 5 }}
+                      aria-pressed={active}
+                      onClick={() => setHiddenCategories((prev) => ({ ...prev, [cat]: !prev[cat] }))}
+                    >
+                      <span style={{ width: 8, height: 8, borderRadius: "50%", background: meta.color, display: "inline-block" }} />
+                      {meta.label}
+                    </button>
+                  );
+                })}
+            </div>
+          )}
         </div>
 
         <aside className="panel masterplan-legend-panel" aria-label="Legenda estruturada da implantação">
@@ -638,6 +754,116 @@ export function MasterplanViewer({
             </div>
             <span className="governance-pill tone-ok">{totalIdentifiedCount} item(ns)</span>
           </div>
+
+          {spatialElements.length > 0 && (
+            <section className="masterplan-legend-group" aria-label="Detecção visual e OCR na planta">
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <h4 style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <Layers size={13} aria-hidden="true" />
+                  <span>Regiões Visuais & OCR</span>
+                </h4>
+                <span className="governance-pill tone-neutral" style={{ fontSize: 10.5, padding: "2px 7px" }}>
+                  {visibleSpatialElements.length}
+                </span>
+              </div>
+              <div style={{ display: "grid", gap: 6, maxHeight: 240, overflowY: "auto" }}>
+                {spatialElements.slice(0, 20).map((el) => {
+                  const meta = SPATIAL_CATEGORY_META[el.category] ?? SPATIAL_CATEGORY_META.nao_identificado;
+                  const isSelected = el.id === selectedElementId;
+                  return (
+                    <div
+                      key={el.id}
+                      className="dossier-poi-item"
+                      style={{
+                        padding: "7px 9px",
+                        borderColor: isSelected ? meta.color : undefined,
+                        background: isSelected ? `${meta.color}12` : undefined,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 6 }}>
+                        <button
+                          type="button"
+                          onClick={() => focusSpatialElement(el)}
+                          style={{
+                            background: "none",
+                            border: "none",
+                            padding: 0,
+                            textAlign: "left",
+                            cursor: "pointer",
+                            color: "var(--sc-text)",
+                            fontSize: 12,
+                            fontWeight: 600,
+                            flex: 1,
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: "inline-block",
+                              width: 8,
+                              height: 8,
+                              borderRadius: "50%",
+                              background: meta.color,
+                              marginRight: 6,
+                            }}
+                          />
+                          {el.label}
+                        </button>
+                        <span
+                          className={`governance-pill ${
+                            el.reviewState === "confirmado"
+                              ? "tone-ok"
+                              : el.reviewState === "rejeitado"
+                                ? "tone-danger"
+                                : el.reviewState === "hipotese"
+                                  ? "tone-warning"
+                                  : "tone-neutral"
+                          }`}
+                          style={{ fontSize: 10, padding: "1px 6px", flexShrink: 0 }}
+                        >
+                          {el.reviewState === "confirmado"
+                            ? "Confirmado"
+                            : el.reviewState === "rejeitado"
+                              ? "Rejeitado"
+                              : el.reviewState === "hipotese"
+                                ? "Hipótese"
+                                : "Automático"}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginTop: 4 }}>
+                        <small className="small-note" style={{ fontSize: 10.5 }}>
+                          {el.extractionMethod === "visual_segmentation" ? "Segmentação visual" : "OCR"} · pág. {el.page}
+                        </small>
+                        {onUpdateSpatialElement && (
+                          <div style={{ display: "inline-flex", gap: 4 }}>
+                            <button
+                              type="button"
+                              className="icon-button"
+                              style={{ width: 22, height: 22 }}
+                              title="Confirmar elemento"
+                              aria-label={`Confirmar ${el.label}`}
+                              onClick={() => onUpdateSpatialElement(el.id, { reviewState: "confirmado" })}
+                            >
+                              <Check size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-button danger-quiet"
+                              style={{ width: 22, height: 22 }}
+                              title="Rejeitar falso positivo"
+                              aria-label={`Rejeitar ${el.label}`}
+                              onClick={() => onUpdateSpatialElement(el.id, { reviewState: "rejeitado" })}
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {legendGroups.map((group) => (
             <LegendGroupSection
